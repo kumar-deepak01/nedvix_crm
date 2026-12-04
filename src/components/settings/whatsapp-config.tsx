@@ -24,6 +24,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Switch } from '@/components/ui/switch';
 import { SettingsPanelHead } from './settings-panel-head';
+import { CoexistenceConnect } from './coexistence-connect';
 import {
   Accordion,
   AccordionItem,
@@ -971,6 +972,13 @@ export function WhatsAppConfig() {
             </Button>
           )}
         </div>
+
+        {/* Additive Coexistence option side-by-side with Manual API */}
+        <CoexistenceConnect
+          onConnectionChanged={() => {
+            if (accountId) void fetchConfig(accountId);
+          }}
+        />
       </div>
 
       {/* Setup Instructions Sidebar */}

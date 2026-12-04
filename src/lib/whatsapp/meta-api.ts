@@ -205,6 +205,8 @@ export interface RegisterPhoneNumberArgs {
    * pointed at the right setting in the UI.
    */
   pin: string
+  /** Explicit guard: Coexistence numbers MUST NEVER call /register. */
+  connectionType?: 'manual_api' | 'coexistence'
 }
 
 export interface RegisterPhoneNumberResult {
@@ -225,9 +227,22 @@ export interface RegisterPhoneNumberResult {
  *   * No 2FA enabled       → "Two-factor authentication is not on..."
  *   * Number on other app  → "Number is registered to another app..."
  */
+export function assertNotCoexistenceRegistration(
+  connectionType?: 'manual_api' | 'coexistence',
+  operation: 'register' | 'deregister' = 'register',
+): void {
+  if (connectionType === 'coexistence') {
+    throw new MetaApiError(
+      `Forbidden: /${operation} cannot be called for a WhatsApp Business App Coexistence number.`,
+      { code: null, httpStatus: 400 },
+    )
+  }
+}
+
 export async function registerPhoneNumber(
   args: RegisterPhoneNumberArgs
 ): Promise<RegisterPhoneNumberResult> {
+  assertNotCoexistenceRegistration(args.connectionType, 'register')
   const { phoneNumberId, accessToken, pin } = args
   const url = `${META_API_BASE}/${phoneNumberId}/register`
   const response = await fetch(url, {

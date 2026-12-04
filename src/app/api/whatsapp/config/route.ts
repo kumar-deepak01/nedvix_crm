@@ -454,6 +454,7 @@ export async function POST(request: Request) {
             phoneNumberId: phone_number_id,
             accessToken: access_token,
             pin,
+            connectionType: 'manual_api',
           })
           registeredAt = new Date().toISOString()
         } catch (err) {
@@ -501,6 +502,8 @@ export async function POST(request: Request) {
       waba_id: waba_id || null,
       access_token: encryptedAccessToken,
       verify_token: encryptedVerifyToken,
+      connection_type: 'manual_api',
+      coexistence_connection_id: null,
       status: registrationError ? 'disconnected' : 'connected',
       connected_at: registrationError ? null : new Date().toISOString(),
       registered_at: registrationError ? null : registeredAt,
