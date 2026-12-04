@@ -31,6 +31,13 @@ import {
   handleTemplateWebhookChange,
   isTemplateWebhookField,
 } from '@/lib/whatsapp/template-webhook'
+import {
+  handleAccountUpdateWebhook,
+  handleHistoryWebhook,
+  handleMessageEditOrRevoke,
+  handleSmbAppStateSync,
+  handleSmbMessageEchoes,
+} from '@/lib/whatsapp/coexistence/webhook-handlers'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 
 // The `after()` callback in POST runs within this route's max duration.
@@ -226,6 +233,17 @@ export async function GET(request: Request) {
       })
     }
 
+    const envVerifyTokens = [
+      process.env.WEBHOOK_VERIFY_TOKEN,
+      process.env.WHATSAPP_VERIFY_TOKEN,
+    ].filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+    if (envVerifyTokens.some((tok) => verifyTokenMatches(tok.trim(), verifyToken))) {
+      return new Response(challenge, {
+        status: 200,
+        headers: { 'Content-Type': 'text/plain' },
+      })
+    }
+
     return NextResponse.json(
       { error: 'Verification token mismatch' },
       { status: 403 }
@@ -338,6 +356,37 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
             wabaId: entry.id,
           },
           supabaseAdmin(),
+        )
+        continue
+      }
+
+      if (change.field === 'smb_message_echoes') {
+        await handleSmbMessageEchoes(
+          supabaseAdmin(),
+          change.value as unknown as Record<string, unknown>,
+        )
+        continue
+      }
+      if (change.field === 'smb_app_state_sync') {
+        await handleSmbAppStateSync(
+          supabaseAdmin(),
+          change.value as unknown as Record<string, unknown>,
+        )
+        continue
+      }
+      if (change.field === 'history') {
+        await handleHistoryWebhook(
+          supabaseAdmin(),
+          change.value as unknown as Record<string, unknown>,
+          entry.id,
+        )
+        continue
+      }
+      if (change.field === 'account_update') {
+        await handleAccountUpdateWebhook(
+          supabaseAdmin(),
+          change.value as unknown as Record<string, unknown>,
+          entry.id,
         )
         continue
       }
@@ -653,6 +702,16 @@ async function processMessage(
   // Done before parseMessageContent so the media-URL fetch is skipped.
   if (message.type === 'reaction') {
     await handleReaction(message, conversation.id, contactRecord.id)
+    return
+  }
+
+  if (
+    await handleMessageEditOrRevoke(
+      supabaseAdmin(),
+      accountId,
+      message as unknown as Record<string, unknown>,
+    )
+  ) {
     return
   }
 
