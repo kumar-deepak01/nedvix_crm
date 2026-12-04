@@ -10,9 +10,26 @@ import type { AiProvider } from './types'
  * BYO-key forker may want a cheaper/newer one — so these are only the
  * starting point, never a hard allow-list.
  */
+export interface GeminiModelOption {
+  id: string
+  displayName: string
+}
+
+/**
+ * Curated fallback list shown before a Gemini API key is entered or if
+ * the live models endpoint is unreachable.
+ */
+export const GEMINI_CURATED_MODELS: GeminiModelOption[] = [
+  { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' },
+  { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
+  { id: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash-Lite' },
+  { id: 'gemini-2.0-flash', displayName: 'Gemini 2.0 Flash' },
+]
+
 export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
   openai: 'gpt-5.4-mini',
   anthropic: 'claude-haiku-4-5-20251001',
+  gemini: 'gemini-2.5-flash',
   openai_compatible: 'model-id',
 }
 

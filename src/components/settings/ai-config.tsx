@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
-import { Loader2, Sparkles, CheckCircle2, Trash2, Eye, EyeOff } from 'lucide-react';
+import { Loader2, Sparkles, CheckCircle2, Trash2, Eye, EyeOff, RefreshCw } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { canEditSettings } from '@/lib/auth/roles';
 import { Button } from '@/components/ui/button';
@@ -26,7 +26,11 @@ import {
 } from '@/components/ui/select';
 import { SettingsPanelHead } from './settings-panel-head';
 import { AiKnowledgeCard } from './ai-knowledge';
-import { AI_PROVIDER_DEFAULT_MODEL } from '@/lib/ai/defaults';
+import {
+  AI_PROVIDER_DEFAULT_MODEL,
+  GEMINI_CURATED_MODELS,
+  type GeminiModelOption,
+} from '@/lib/ai/defaults';
 import type { AiProvider } from '@/lib/ai/types';
 import type { AccountMember } from '@/types';
 import { fetchAccountMembers, memberLabel } from '@/lib/account/members';
@@ -39,14 +43,18 @@ const MASKED_KEY = '••••••••••••••••';
 // unassigned" choice gets a sentinel that maps to null in the payload.
 const HANDOFF_QUEUE = '__queue__';
 
+const CUSTOM_MODEL_OPTION = '__custom__';
+
 const PROVIDER_LABEL: Record<Exclude<AiProvider, 'openai_compatible'>, string> = {
   openai: 'OpenAI',
   anthropic: 'Anthropic (Claude)',
+  gemini: 'Google Gemini',
 };
 
 const KEY_PLACEHOLDER: Record<AiProvider, string> = {
   openai: 'sk-...',
   anthropic: 'sk-ant-...',
+  gemini: 'AIza...',
   openai_compatible: 'your-api-key',
 };
 
@@ -78,6 +86,47 @@ export function AiConfig() {
   // Empty string = leave unassigned (shared queue).
   const [handoffAgentId, setHandoffAgentId] = useState('');
   const [members, setMembers] = useState<AccountMember[]>([]);
+  const [geminiModels, setGeminiModels] = useState<GeminiModelOption[]>(
+    GEMINI_CURATED_MODELS,
+  );
+  const [loadingModels, setLoadingModels] = useState(false);
+  const [useCustomGeminiModel, setUseCustomGeminiModel] = useState(false);
+
+  const fetchGeminiModels = useCallback(
+    async (opts: { candidateKey?: string; silent?: boolean } = {}) => {
+      setLoadingModels(true);
+      try {
+        const res = await fetch('/api/ai/models', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            provider: 'gemini',
+            api_key: opts.candidateKey || undefined,
+          }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) {
+          if (!opts.silent) {
+            toast.error(data?.error ?? t('modelsLoadFailed'));
+          }
+          return;
+        }
+        if (Array.isArray(data?.models) && data.models.length > 0) {
+          setGeminiModels(data.models);
+          if (!opts.silent && data.source === 'api') {
+            toast.success(t('modelsRefreshed', { count: data.models.length }));
+          }
+        }
+      } catch {
+        if (!opts.silent) {
+          toast.error(t('modelsLoadFailed'));
+        }
+      } finally {
+        setLoadingModels(false);
+      }
+    },
+    [t],
+  );
 
   // Guard keyed on the account (not a bare boolean) so an in-place
   // account switch — ownership transfer, multi-account membership —
@@ -110,6 +159,16 @@ export function AiConfig() {
         setHasStoredEmbeddingsKey(Boolean(data.has_embeddings_key));
         setEmbeddingsKey(data.has_embeddings_key ? MASKED_KEY : '');
         setEmbeddingsKeyEdited(false);
+        if (data.provider === 'gemini') {
+          setUseCustomGeminiModel(
+            !GEMINI_CURATED_MODELS.some((m) => m.id === data.model),
+          );
+          if (data.has_key) {
+            void fetchGeminiModels({ silent: true });
+          }
+        } else {
+          setUseCustomGeminiModel(false);
+        }
       }
     } catch {
       toast.error(t('loadFailed'));
@@ -135,9 +194,20 @@ export function AiConfig() {
     const isDefaultModel =
       model === AI_PROVIDER_DEFAULT_MODEL.openai ||
       model === AI_PROVIDER_DEFAULT_MODEL.anthropic ||
+      model === AI_PROVIDER_DEFAULT_MODEL.gemini ||
       model === AI_PROVIDER_DEFAULT_MODEL.openai_compatible ||
       model.trim() === '';
-    if (isDefaultModel) setModel(next === 'openai_compatible' ? '' : AI_PROVIDER_DEFAULT_MODEL[next]);
+    if (isDefaultModel) {
+      setModel(next === 'openai_compatible' ? '' : AI_PROVIDER_DEFAULT_MODEL[next]);
+    }
+    if (next === 'gemini') {
+      const nextModel = isDefaultModel ? AI_PROVIDER_DEFAULT_MODEL.gemini : model;
+      setUseCustomGeminiModel(
+        !geminiModels.some((m) => m.id === nextModel),
+      );
+    } else {
+      setUseCustomGeminiModel(false);
+    }
   };
 
   const keyPayload = () => (keyEdited ? apiKey.trim() : undefined);
@@ -298,6 +368,7 @@ export function AiConfig() {
                     <SelectItem value="anthropic">
                       {PROVIDER_LABEL.anthropic}
                     </SelectItem>
+                    <SelectItem value="gemini">{PROVIDER_LABEL.gemini}</SelectItem>
                     <SelectItem value="openai_compatible">
                       {t('providerOpenAiCompatible')}
                     </SelectItem>
@@ -306,14 +377,80 @@ export function AiConfig() {
               </div>
 
               <div className="space-y-2">
-                <Label htmlFor="ai-model">{t('model')}</Label>
-                <Input
-                  id="ai-model"
-                  value={model}
-                  onChange={(e) => setModel(e.target.value)}
-                  placeholder={AI_PROVIDER_DEFAULT_MODEL[provider]}
-                  disabled={disabled}
-                />
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="ai-model">{t('model')}</Label>
+                  {provider === 'gemini' && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void fetchGeminiModels({
+                          candidateKey: keyEdited ? apiKey.trim() : undefined,
+                        })
+                      }
+                      disabled={disabled || loadingModels}
+                      className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={`h-3 w-3 ${loadingModels ? 'animate-spin' : ''}`}
+                      />
+                      {t('refreshModels')}
+                    </button>
+                  )}
+                </div>
+                {provider === 'gemini' ? (
+                  <div className="space-y-2">
+                    <Select
+                      value={
+                        useCustomGeminiModel ||
+                        !geminiModels.some((m) => m.id === model)
+                          ? CUSTOM_MODEL_OPTION
+                          : model
+                      }
+                      onValueChange={(v) => {
+                        if (v === CUSTOM_MODEL_OPTION) {
+                          setUseCustomGeminiModel(true);
+                        } else if (v) {
+                          setUseCustomGeminiModel(false);
+                          setModel(v);
+                        }
+                      }}
+                      disabled={disabled}
+                    >
+                      <SelectTrigger id="ai-model">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {geminiModels.map((m) => (
+                          <SelectItem key={m.id} value={m.id}>
+                            {m.displayName === m.id
+                              ? m.id
+                              : `${m.displayName} (${m.id})`}
+                          </SelectItem>
+                        ))}
+                        <SelectItem value={CUSTOM_MODEL_OPTION}>
+                          {t('customModelOption')}
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {(useCustomGeminiModel ||
+                      !geminiModels.some((m) => m.id === model)) && (
+                      <Input
+                        value={model}
+                        onChange={(e) => setModel(e.target.value)}
+                        placeholder={AI_PROVIDER_DEFAULT_MODEL.gemini}
+                        disabled={disabled}
+                      />
+                    )}
+                  </div>
+                ) : (
+                  <Input
+                    id="ai-model"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder={AI_PROVIDER_DEFAULT_MODEL[provider]}
+                    disabled={disabled}
+                  />
+                )}
               </div>
 
               {provider === 'openai_compatible' && (
@@ -333,7 +470,9 @@ export function AiConfig() {
             </div>
 
             <div className="space-y-2">
-              <Label htmlFor="ai-key">{t('apiKey')}</Label>
+              <Label htmlFor="ai-key">
+                {provider === 'gemini' ? t('geminiApiKey') : t('apiKey')}
+              </Label>
               <div className="flex gap-2">
                 <div className="relative flex-1">
                   <Input

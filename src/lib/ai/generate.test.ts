@@ -308,3 +308,40 @@ describe('generateReply — OpenAI-compatible', () => {
     expect(fetchMock.mock.calls[0][1].redirect).toBe('manual')
   })
 })
+
+describe('generateReply — Gemini', () => {
+  it('calls generateContent, parses handoff sentinel, and normalizes usage', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      okResponse({
+        candidates: [
+          {
+            content: { parts: [{ text: 'Happy to help! [[HANDOFF]]' }] },
+            finishReason: 'STOP',
+          },
+        ],
+        usageMetadata: {
+          promptTokenCount: 18,
+          candidatesTokenCount: 7,
+          totalTokenCount: 25,
+        },
+      }),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    const res = await generateReply({
+      config: config({
+        provider: 'gemini',
+        model: 'gemini-2.5-flash',
+        apiKey: 'AIza-test',
+      }),
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'Talk to human' }],
+    })
+
+    expect(res).toEqual({
+      text: 'Happy to help!',
+      handoff: true,
+      usage: { promptTokens: 18, completionTokens: 7, totalTokens: 25 },
+    })
+  })
+})
