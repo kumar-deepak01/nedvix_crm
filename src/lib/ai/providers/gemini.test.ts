@@ -1,56 +1,79 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { AI_PROVIDER_DEFAULT_MODEL, GEMINI_CURATED_MODELS } from '../defaults'
+
+const h = vi.hoisted(() => ({
+  createCalls: [] as Record<string, unknown>[],
+  listCalls: [] as Record<string, unknown>[],
+  createResult: null as unknown,
+  createError: null as unknown,
+  listItems: [] as Record<string, unknown>[],
+  listError: null as unknown,
+  clientOptions: null as Record<string, unknown> | null,
+}))
+
+vi.mock('@google/genai', () => ({
+  GoogleGenAI: class MockGoogleGenAI {
+    constructor(opts: Record<string, unknown>) {
+      h.clientOptions = opts
+    }
+    interactions = {
+      create: async (params: Record<string, unknown>) => {
+        h.createCalls.push(params)
+        if (h.createError) throw h.createError
+        return h.createResult
+      },
+    }
+    models = {
+      list: async (params: Record<string, unknown>) => {
+        h.listCalls.push(params)
+        if (h.listError) throw h.listError
+        const items = h.listItems
+        return {
+          async *[Symbol.asyncIterator]() {
+            for (const item of items) yield item
+          },
+        }
+      },
+    }
+  },
+}))
+
 import { generateGemini, listGeminiModels } from './gemini'
 
-function okResponse(json: unknown): Response {
-  return {
-    ok: true,
-    status: 200,
-    json: async () => json,
-  } as unknown as Response
-}
-
-function errResponse(status: number, json: unknown): Response {
-  return {
-    ok: false,
-    status,
-    json: async () => json,
-  } as unknown as Response
-}
-
 beforeEach(() => {
-  vi.stubGlobal('fetch', vi.fn())
+  h.createCalls = []
+  h.listCalls = []
+  h.createResult = null
+  h.createError = null
+  h.listItems = []
+  h.listError = null
+  h.clientOptions = null
 })
 
-afterEach(() => vi.unstubAllGlobals())
+describe('Gemini defaults and curated models', () => {
+  it('uses gemini-3.5-flash-lite as default and excludes deprecated 2.5 models', () => {
+    expect(AI_PROVIDER_DEFAULT_MODEL.gemini).toBe('gemini-3.5-flash-lite')
+    expect(GEMINI_CURATED_MODELS.some((m) => m.id === 'gemini-3.5-flash-lite')).toBe(true)
+    expect(GEMINI_CURATED_MODELS.some((m) => m.id === 'gemini-2.5-flash')).toBe(false)
+  })
+})
 
-describe('generateGemini', () => {
-  it('calls generateContent with x-goog-api-key header and normalizes usage', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      okResponse({
-        candidates: [
-          {
-            content: {
-              parts: [
-                { text: 'internal reasoning', thought: true },
-                { text: 'Hello from Gemini!' },
-              ],
-            },
-            finishReason: 'STOP',
-          },
-        ],
-        usageMetadata: {
-          promptTokenCount: 25,
-          candidatesTokenCount: 10,
-          thoughtsTokenCount: 5,
-          totalTokenCount: 40,
-        },
-      }),
-    )
-    vi.stubGlobal('fetch', fetchMock)
+describe('generateGemini (Interactions API)', () => {
+  it('calls interactions.create with system_instruction, merged turns, and normalizes usage', async () => {
+    h.createResult = {
+      id: 'int_123',
+      output_text: 'Hello from Gemini Interactions!',
+      usage: {
+        total_input_tokens: 25,
+        total_output_tokens: 10,
+        total_thought_tokens: 5,
+        total_tokens: 40,
+      },
+    }
 
     const res = await generateGemini({
       apiKey: 'AIza-secret',
-      model: 'gemini-2.5-flash',
+      model: 'models/gemini-3.5-flash-lite',
       systemPrompt: 'Be concise.',
       messages: [
         { role: 'assistant', content: 'Welcome!' },
@@ -63,45 +86,61 @@ describe('generateGemini', () => {
     })
 
     expect(res).toEqual({
-      text: 'Hello from Gemini!',
+      text: 'Hello from Gemini Interactions!',
       usage: { promptTokens: 25, completionTokens: 15, totalTokens: 40 },
     })
+    expect(h.clientOptions).toEqual({
+      apiKey: 'AIza-secret',
+      httpOptions: { timeout: 5000 },
+    })
+    expect(h.createCalls[0]).toEqual({
+      model: 'gemini-3.5-flash-lite',
+      system_instruction: 'Be concise.',
+      input: [
+        { type: 'user_input', content: [{ type: 'text', text: 'Hi\n\nNeed help' }] },
+        { type: 'model_output', content: [{ type: 'text', text: 'Sure' }] },
+        { type: 'user_input', content: [{ type: 'text', text: 'Thanks' }] },
+      ],
+      generation_config: { max_output_tokens: 1024 },
+      store: false,
+      stream: false,
+    })
+  })
 
-    const [url, opts] = fetchMock.mock.calls[0]
-    expect(url).toBe(
-      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent',
-    )
-    expect(url).not.toContain('AIza-secret')
-    expect(opts.headers['x-goog-api-key']).toBe('AIza-secret')
+  it('passes a plain string input for a single user message', async () => {
+    h.createResult = {
+      id: 'int_124',
+      steps: [{ type: 'model_output', content: [{ type: 'text', text: 'OK' }] }],
+      usage: { total_input_tokens: 5, total_output_tokens: 1, total_tokens: 6 },
+    }
 
-    const body = JSON.parse(opts.body)
-    expect(body.systemInstruction).toEqual({ parts: [{ text: 'Be concise.' }] })
-    expect(body.contents).toEqual([
-      { role: 'user', parts: [{ text: 'Hi\n\nNeed help' }] },
-      { role: 'model', parts: [{ text: 'Sure' }] },
-      { role: 'user', parts: [{ text: 'Thanks' }] },
-    ])
+    const res = await generateGemini({
+      apiKey: 'AIza-secret',
+      model: 'gemini-3.5-flash-lite',
+      systemPrompt: 'sys',
+      messages: [{ role: 'user', content: 'ping' }],
+      timeoutMs: 5000,
+    })
+
+    expect(res.text).toBe('OK')
+    expect(h.createCalls[0].input).toBe('ping')
   })
 
   it('maps HTTP 400 API_KEY_INVALID to invalid_key (401)', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        errResponse(400, {
-          error: {
-            code: 400,
-            message: 'API key not valid. Please pass a valid API key.',
-            status: 'INVALID_ARGUMENT',
-            details: [{ reason: 'API_KEY_INVALID' }],
-          },
-        }),
-      ),
-    )
+    h.createError = {
+      status: 400,
+      error: {
+        code: 400,
+        message: 'API key not valid. Please pass a valid API key.',
+        status: 'INVALID_ARGUMENT',
+        details: [{ reason: 'API_KEY_INVALID' }],
+      },
+    }
 
     await expect(
       generateGemini({
         apiKey: 'bad-key',
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         systemPrompt: 'sys',
         messages: [{ role: 'user', content: 'ping' }],
         timeoutMs: 5000,
@@ -110,23 +149,19 @@ describe('generateGemini', () => {
   })
 
   it('maps HTTP 429 / RESOURCE_EXHAUSTED to rate_limited', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        errResponse(429, {
-          error: {
-            code: 429,
-            message: 'Quota exceeded',
-            status: 'RESOURCE_EXHAUSTED',
-          },
-        }),
-      ),
-    )
+    h.createError = {
+      status: 429,
+      error: {
+        code: 429,
+        message: 'Quota exceeded',
+        status: 'RESOURCE_EXHAUSTED',
+      },
+    }
 
     await expect(
       generateGemini({
         apiKey: 'AIza-secret',
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         systemPrompt: 'sys',
         messages: [{ role: 'user', content: 'ping' }],
         timeoutMs: 5000,
@@ -135,18 +170,10 @@ describe('generateGemini', () => {
   })
 
   it('maps HTTP 404 to unsupported_model', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        errResponse(404, {
-          error: {
-            code: 404,
-            message: 'models/gemini-unknown is not found',
-            status: 'NOT_FOUND',
-          },
-        }),
-      ),
-    )
+    h.createError = {
+      status: 404,
+      message: 'models/gemini-unknown is not found',
+    }
 
     await expect(
       generateGemini({
@@ -159,20 +186,17 @@ describe('generateGemini', () => {
     ).rejects.toMatchObject({ code: 'unsupported_model', status: 502 })
   })
 
-  it('throws empty_response when candidates are blocked or empty', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        okResponse({
-          candidates: [{ finishReason: 'SAFETY' }],
-        }),
-      ),
-    )
+  it('throws empty_response when interaction returns no text', async () => {
+    h.createResult = {
+      id: 'int_empty',
+      status: 'failed',
+      errors: [{ message: 'Safety filter triggered' }],
+    }
 
     await expect(
       generateGemini({
         apiKey: 'AIza-secret',
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         systemPrompt: 'sys',
         messages: [{ role: 'user', content: 'ping' }],
         timeoutMs: 5000,
@@ -180,16 +204,13 @@ describe('generateGemini', () => {
     ).rejects.toMatchObject({ code: 'empty_response' })
   })
 
-  it('maps TimeoutError to timeout (504)', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockRejectedValue(new DOMException('timed out', 'TimeoutError')),
-    )
+  it('maps APIConnectionTimeoutError to timeout (504)', async () => {
+    h.createError = { name: 'APIConnectionTimeoutError', message: 'Request timed out' }
 
     await expect(
       generateGemini({
         apiKey: 'AIza-secret',
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         systemPrompt: 'sys',
         messages: [{ role: 'user', content: 'ping' }],
         timeoutMs: 5000,
@@ -199,47 +220,40 @@ describe('generateGemini', () => {
 })
 
 describe('listGeminiModels', () => {
-  it('filters to Gemini generateContent models and strips models/ prefix', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      okResponse({
-        models: [
-          {
-            name: 'models/gemini-2.5-flash',
-            displayName: 'Gemini 2.5 Flash',
-            supportedGenerationMethods: ['generateContent', 'countTokens'],
-          },
-          {
-            name: 'models/gemini-2.5-pro',
-            displayName: 'Gemini 2.5 Pro',
-            supportedGenerationMethods: ['generateContent'],
-          },
-          {
-            name: 'models/gemini-embedding-001',
-            displayName: 'Gemini Embedding 001',
-            supportedGenerationMethods: ['embedContent'],
-          },
-          {
-            name: 'models/imagen-3.0-generate-002',
-            displayName: 'Imagen 3',
-            supportedGenerationMethods: ['predict'],
-          },
-          {
-            name: 'models/gemini-2.5-flash-preview-tts',
-            displayName: 'Gemini 2.5 Flash TTS',
-            supportedGenerationMethods: ['generateContent'],
-          },
-        ],
-      }),
-    )
-    vi.stubGlobal('fetch', fetchMock)
+  it('filters to Gemini text-generation models and strips models/ prefix', async () => {
+    h.listItems = [
+      {
+        name: 'models/gemini-3.5-flash-lite',
+        displayName: 'Gemini 3.5 Flash-Lite',
+        supportedActions: ['generateContent', 'createInteraction'],
+      },
+      {
+        name: 'models/gemini-3.5-flash',
+        displayName: 'Gemini 3.5 Flash',
+        supportedActions: ['generateContent'],
+      },
+      {
+        name: 'models/gemini-embedding-001',
+        displayName: 'Gemini Embedding 001',
+        supportedActions: ['embedContent'],
+      },
+      {
+        name: 'models/imagen-3.0-generate-002',
+        displayName: 'Imagen 3',
+        supportedActions: ['predict'],
+      },
+      {
+        name: 'models/gemini-3.8-flash-tts',
+        displayName: 'Gemini 3.8 Flash TTS',
+        supportedActions: ['generateContent'],
+      },
+    ]
 
     const models = await listGeminiModels('AIza-secret', 5000)
     expect(models).toEqual([
-      { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' },
-      { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
+      { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite' },
+      { id: 'gemini-3.5-flash', displayName: 'Gemini 3.5 Flash' },
     ])
-    const [url, opts] = fetchMock.mock.calls[0]
-    expect(url).toBe('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100')
-    expect(opts.headers['x-goog-api-key']).toBe('AIza-secret')
+    expect(h.listCalls[0]).toEqual({ config: { pageSize: 100 } })
   })
 })

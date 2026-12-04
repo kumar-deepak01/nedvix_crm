@@ -20,16 +20,18 @@ export interface GeminiModelOption {
  * the live models endpoint is unreachable.
  */
 export const GEMINI_CURATED_MODELS: GeminiModelOption[] = [
-  { id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' },
-  { id: 'gemini-2.5-pro', displayName: 'Gemini 2.5 Pro' },
-  { id: 'gemini-2.5-flash-lite', displayName: 'Gemini 2.5 Flash-Lite' },
-  { id: 'gemini-2.0-flash', displayName: 'Gemini 2.0 Flash' },
+  { id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite' },
+  { id: 'gemini-3.5-flash', displayName: 'Gemini 3.5 Flash' },
+  { id: 'gemini-3.8-flash', displayName: 'Gemini 3.8 Flash' },
+  { id: 'gemini-4-hydrogen', displayName: 'Gemini 4 Hydrogen' },
+  { id: 'gemini-flash-latest', displayName: 'Gemini Flash Latest' },
+  { id: 'gemini-pro-latest', displayName: 'Gemini Pro Latest' },
 ]
 
 export const AI_PROVIDER_DEFAULT_MODEL: Record<AiProvider, string> = {
   openai: 'gpt-5.4-mini',
   anthropic: 'claude-haiku-4-5-20251001',
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-3.5-flash-lite',
   openai_compatible: 'model-id',
 }
 

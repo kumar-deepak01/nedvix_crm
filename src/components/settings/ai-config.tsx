@@ -113,6 +113,9 @@ export function AiConfig() {
         }
         if (Array.isArray(data?.models) && data.models.length > 0) {
           setGeminiModels(data.models);
+          if (data.models.some((m: GeminiModelOption) => m.id === model)) {
+            setUseCustomGeminiModel(false);
+          }
           if (!opts.silent && data.source === 'api') {
             toast.success(t('modelsRefreshed', { count: data.models.length }));
           }

@@ -3,7 +3,7 @@ import { AiError } from '@/lib/ai/types'
 
 const h = vi.hoisted(() => ({
   stored: null as { api_key: string; provider: string; base_url: string | null } | null,
-  listResult: [{ id: 'gemini-2.5-flash', displayName: 'Gemini 2.5 Flash' }],
+  listResult: [{ id: 'gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite' }],
   listError: null as Error | null,
   lastKey: null as string | null,
 }))

@@ -1,3 +1,4 @@
+import { GoogleGenAI } from '@google/genai'
 import { AiError, type ChatMessage, type ProviderResult } from '../types'
 import {
   GEMINI_CURATED_MODELS,
@@ -14,40 +15,44 @@ import { getT } from '@/lib/i18n/translate'
 
 const t = getT('LibErrors')
 
-const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta'
-
 export { GEMINI_CURATED_MODELS, type GeminiModelOption }
 
-interface GeminiPart {
-  text?: string
-  thought?: boolean
+type InteractionTurn =
+  | { type: 'user_input'; content: { type: 'text'; text: string }[] }
+  | { type: 'model_output'; content: { type: 'text'; text: string }[] }
+
+function normalizeGeminiModelId(model: string): string {
+  return model.trim().replace(/^models\//, '')
 }
 
-interface GeminiResponse {
-  candidates?: {
-    content?: { parts?: GeminiPart[] }
-    finishReason?: string
-  }[]
-  promptFeedback?: {
-    blockReason?: string
+/**
+ * Build the `input` payload for Gemini's Interactions API.
+ * Merges consecutive same-role turns and drops any leading assistant
+ * turns so the conversation starts with the customer.
+ */
+function toInteractionInput(
+  messages: ChatMessage[],
+): string | InteractionTurn[] {
+  const merged = mergeConsecutive(messages)
+  while (merged.length > 0 && merged[0].role === 'assistant') {
+    merged.shift()
   }
-  usageMetadata?: {
-    promptTokenCount?: number
-    candidatesTokenCount?: number
-    thoughtsTokenCount?: number
-    totalTokenCount?: number
+  if (merged.length === 0) {
+    return '(The customer has not sent a message yet.)'
   }
+  if (merged.length === 1 && merged[0].role === 'user') {
+    return merged[0].content
+  }
+  return merged.map((m) => ({
+    type: m.role === 'assistant' ? 'model_output' : 'user_input',
+    content: [{ type: 'text', text: m.content }],
+  }))
 }
 
-interface GeminiModelsResponse {
-  models?: {
-    name?: string
-    displayName?: string
-    supportedGenerationMethods?: string[]
-  }[]
-}
-
-interface GeminiErrorBody {
+interface SdkErrorShape {
+  status?: number
+  name?: string
+  message?: string
   error?: {
     code?: number
     message?: string
@@ -56,53 +61,27 @@ interface GeminiErrorBody {
   }
 }
 
-function normalizeGeminiModelId(model: string): string {
-  return model.trim().replace(/^models\//, '')
-}
+function toGeminiAiError(err: unknown): AiError {
+  if (err instanceof AiError) return err
 
-/**
- * Gemini's `generateContent` expects `user` / `model` roles and works
- * best when the conversation starts with a `user` turn. Merge
- * consecutive same-role turns and drop any leading assistant turns.
- */
-function toGeminiContents(
-  messages: ChatMessage[],
-): { role: 'user' | 'model'; parts: { text: string }[] }[] {
-  const merged = mergeConsecutive(messages)
-  while (merged.length > 0 && merged[0].role === 'assistant') {
-    merged.shift()
+  const e = (err && typeof err === 'object' ? err : {}) as SdkErrorShape
+  if (
+    e.name === 'APIConnectionTimeoutError' ||
+    (err instanceof DOMException && err.name === 'TimeoutError')
+  ) {
+    return new AiError(t('ai.timeout'), { code: 'timeout', status: 504 })
   }
-  if (merged.length === 0) {
-    return [
-      {
-        role: 'user',
-        parts: [{ text: '(The customer has not sent a message yet.)' }],
-      },
-    ]
-  }
-  return merged.map((m) => ({
-    role: m.role === 'assistant' ? 'model' : 'user',
-    parts: [{ text: m.content }],
-  }))
-}
-
-async function geminiHttpError(res: Response): Promise<AiError> {
-  let detail = ''
-  let errorStatus = ''
-  let reasons: string[] = []
-
-  try {
-    const body = (await res.json()) as GeminiErrorBody
-    detail = body?.error?.message ?? ''
-    errorStatus = body?.error?.status ?? ''
-    reasons = (body?.error?.details ?? [])
-      .map((d) => d.reason)
-      .filter((r): r is string => typeof r === 'string')
-  } catch {
-    // Non-JSON error body — fall back to the HTTP status line.
+  if (e.name === 'APIConnectionError' && e.status === undefined) {
+    return toNetworkError(err)
   }
 
-  const { status } = res
+  const status = typeof e.status === 'number' ? e.status : undefined
+  const detail = e.error?.message || e.message || ''
+  const errorStatus = e.error?.status || ''
+  const reasons = (e.error?.details ?? [])
+    .map((d) => d.reason)
+    .filter((r): r is string => typeof r === 'string')
+
   const isInvalidKey =
     status === 401 ||
     status === 403 ||
@@ -128,7 +107,7 @@ async function geminiHttpError(res: Response): Promise<AiError> {
   if (status === 404 || errorStatus === 'NOT_FOUND') {
     const base = t('ai.apiError', {
       provider: 'Google Gemini',
-      status: String(status),
+      status: String(status ?? 404),
     })
     return new AiError(detail ? `${base}: ${detail}` : base, {
       code: 'unsupported_model',
@@ -136,126 +115,135 @@ async function geminiHttpError(res: Response): Promise<AiError> {
     })
   }
 
-  const base = t('ai.apiError', {
-    provider: 'Google Gemini',
-    status: String(status),
-  })
-  return new AiError(detail ? `${base}: ${detail}` : base, {
-    code: 'provider_error',
-    status: 502,
-  })
+  if (status !== undefined) {
+    const base = t('ai.apiError', {
+      provider: 'Google Gemini',
+      status: String(status),
+    })
+    return new AiError(detail ? `${base}: ${detail}` : base, {
+      code: 'provider_error',
+      status: 502,
+    })
+  }
+
+  return toNetworkError(err)
 }
 
 /**
- * Call Google's official Gemini `generateContent` endpoint using the
- * account's own API key (sent via `x-goog-api-key` header, never in URLs).
+ * Call Google's official Gemini Interactions API via `@google/genai`
+ * using the account's own API key.
  */
 export async function generateGemini(args: ProviderArgs): Promise<ProviderResult> {
   const { apiKey, model, systemPrompt, messages, timeoutMs } = args
   const modelId = normalizeGeminiModelId(model)
-  const url = `${GEMINI_API_BASE}/models/${encodeURIComponent(modelId)}:generateContent`
 
-  let res: Response
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { timeout: timeoutMs },
+  })
+
+  let interaction: Awaited<ReturnType<typeof ai.interactions.create>>
   try {
-    res = await fetch(url, {
-      method: 'POST',
-      headers: {
-        'x-goog-api-key': apiKey,
-        'Content-Type': 'application/json',
+    interaction = await ai.interactions.create({
+      model: modelId,
+      system_instruction: systemPrompt,
+      input: toInteractionInput(messages),
+      generation_config: {
+        max_output_tokens: MAX_OUTPUT_TOKENS,
       },
-      body: JSON.stringify({
-        systemInstruction: {
-          parts: [{ text: systemPrompt }],
-        },
-        contents: toGeminiContents(messages),
-        generationConfig: {
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
-        },
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
+      store: false,
+      stream: false,
     })
   } catch (err) {
-    throw toNetworkError(err)
+    throw toGeminiAiError(err)
   }
 
-  if (!res.ok) {
-    throw await geminiHttpError(res)
-  }
+  const outputText =
+    typeof interaction.output_text === 'string'
+      ? interaction.output_text.trim()
+      : ''
 
-  const data = (await res.json().catch(() => null)) as GeminiResponse | null
-  const parts = data?.candidates?.[0]?.content?.parts ?? []
-  const text = parts
-    .filter((p) => !p.thought && typeof p.text === 'string')
-    .map((p) => p.text)
+  const stepText = (interaction.steps ?? [])
+    .filter((s) => s.type === 'model_output')
+    .flatMap((s) => s.content ?? [])
+    .filter(
+      (c): c is { type: 'text'; text: string } =>
+        c.type === 'text' && typeof c.text === 'string',
+    )
+    .map((c) => c.text)
     .join('')
     .trim()
 
-  if (!text) {
-    const blockReason = data?.promptFeedback?.blockReason
-    const finishReason = data?.candidates?.[0]?.finishReason
-    const reason = blockReason || finishReason
+  const fallbackText = outputText || stepText
+
+  if (!fallbackText) {
+    const errMsg = interaction.errors?.[0]?.message
+    const reason = errMsg || interaction.status
     const base = t('ai.emptyResponse', { provider: 'Google Gemini' })
     throw new AiError(reason ? `${base} (${reason})` : base, {
       code: 'empty_response',
     })
   }
 
-  const candidatesTokens = data?.usageMetadata?.candidatesTokenCount
-  const thoughtsTokens = data?.usageMetadata?.thoughtsTokenCount
+  const outTokens = interaction.usage?.total_output_tokens
+  const thoughtTokens = interaction.usage?.total_thought_tokens
   const completion =
-    typeof candidatesTokens === 'number' || typeof thoughtsTokens === 'number'
-      ? (typeof candidatesTokens === 'number' ? candidatesTokens : 0) +
-        (typeof thoughtsTokens === 'number' ? thoughtsTokens : 0)
+    typeof outTokens === 'number' || typeof thoughtTokens === 'number'
+      ? (typeof outTokens === 'number' ? outTokens : 0) +
+        (typeof thoughtTokens === 'number' ? thoughtTokens : 0)
       : undefined
 
   const usage = normalizeUsage({
-    prompt: data?.usageMetadata?.promptTokenCount,
+    prompt: interaction.usage?.total_input_tokens,
     completion,
-    total: data?.usageMetadata?.totalTokenCount,
+    total: interaction.usage?.total_tokens,
   })
 
-  return { text, usage }
+  return { text: fallbackText, usage }
 }
 
 /**
- * Fetch available Gemini chat/text models from Google's official
- * `models` endpoint using the caller's API key.
+ * Fetch available Gemini text-generation models via `@google/genai`
+ * using the caller's API key.
  */
 export async function listGeminiModels(
   apiKey: string,
   timeoutMs: number,
 ): Promise<GeminiModelOption[]> {
-  let res: Response
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { timeout: timeoutMs },
+  })
+
   try {
-    res = await fetch(`${GEMINI_API_BASE}/models?pageSize=100`, {
-      method: 'GET',
-      headers: {
-        'x-goog-api-key': apiKey,
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    })
+    const pager = await ai.models.list({ config: { pageSize: 100 } })
+    const filtered: GeminiModelOption[] = []
+    for await (const m of pager) {
+      if (!m.name || !m.name.startsWith('models/gemini-')) continue
+      const actions = m.supportedActions
+      if (
+        Array.isArray(actions) &&
+        actions.length > 0 &&
+        !actions.includes('generateContent') &&
+        !actions.includes('createInteraction')
+      ) {
+        continue
+      }
+      const id = normalizeGeminiModelId(m.name)
+      if (
+        /(embedding|imagen|veo|aqa|tts|lyria|robotics|transcribe|-image)/i.test(
+          id,
+        )
+      ) {
+        continue
+      }
+      filtered.push({
+        id,
+        displayName: m.displayName?.trim() || id,
+      })
+    }
+    return filtered
   } catch (err) {
-    throw toNetworkError(err)
+    throw toGeminiAiError(err)
   }
-
-  if (!res.ok) {
-    throw await geminiHttpError(res)
-  }
-
-  const data = (await res.json().catch(() => null)) as GeminiModelsResponse | null
-  const models = data?.models ?? []
-
-  const filtered: GeminiModelOption[] = []
-  for (const m of models) {
-    if (!m.name || !m.name.startsWith('models/gemini-')) continue
-    if (!m.supportedGenerationMethods?.includes('generateContent')) continue
-    const id = normalizeGeminiModelId(m.name)
-    if (/(embedding|imagen|veo|aqa|tts)/i.test(id)) continue
-    filtered.push({
-      id,
-      displayName: m.displayName?.trim() || id,
-    })
-  }
-
-  return filtered
 }

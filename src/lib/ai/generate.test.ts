@@ -1,4 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+vi.mock('@google/genai', () => ({
+  GoogleGenAI: class MockGoogleGenAI {
+    interactions = {
+      create: async () => ({
+        id: 'int_gen_1',
+        output_text: 'Happy to help! [[HANDOFF]]',
+        usage: {
+          total_input_tokens: 18,
+          total_output_tokens: 7,
+          total_tokens: 25,
+        },
+      }),
+    }
+  },
+}))
+
 import { generateReply, parseGeneration } from './generate'
 import { AiError, type AiConfig } from './types'
 
@@ -310,28 +326,11 @@ describe('generateReply — OpenAI-compatible', () => {
 })
 
 describe('generateReply — Gemini', () => {
-  it('calls generateContent, parses handoff sentinel, and normalizes usage', async () => {
-    const fetchMock = vi.fn().mockResolvedValue(
-      okResponse({
-        candidates: [
-          {
-            content: { parts: [{ text: 'Happy to help! [[HANDOFF]]' }] },
-            finishReason: 'STOP',
-          },
-        ],
-        usageMetadata: {
-          promptTokenCount: 18,
-          candidatesTokenCount: 7,
-          totalTokenCount: 25,
-        },
-      }),
-    )
-    vi.stubGlobal('fetch', fetchMock)
-
+  it('calls Interactions API, parses handoff sentinel, and normalizes usage', async () => {
     const res = await generateReply({
       config: config({
         provider: 'gemini',
-        model: 'gemini-2.5-flash',
+        model: 'gemini-3.5-flash-lite',
         apiKey: 'AIza-test',
       }),
       systemPrompt: 'sys',

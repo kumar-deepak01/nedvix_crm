@@ -104,7 +104,7 @@ describe('POST /api/ai/test stored key reuse', () => {
   it('validates a Google Gemini key and model', async () => {
     const res = await post({
       provider: 'gemini',
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.5-flash-lite',
       api_key: 'AIza-test',
     })
     expect(res.status).toBe(200)
