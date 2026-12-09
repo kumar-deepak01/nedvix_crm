@@ -166,7 +166,7 @@ export function WhatsAppConfig() {
       const { data, error } = await supabase
         .from('whatsapp_config')
         .select(
-          'id, account_id, user_id, phone_number_id, waba_id, display_phone_number, verified_name, quality_rating, status, mirror_inbound_media, connection_type, connection_mode, app_id, webhook_verified_at, last_inbound_at, last_signature_failure_at, registered_at, last_registration_error, subscribed_apps_at, created_at, updated_at'
+          'id, account_id, user_id, phone_number_id, waba_id, status, mirror_inbound_media, connection_type, connection_mode, app_id, webhook_verified_at, last_inbound_at, last_signature_failure_at, registered_at, last_registration_error, subscribed_apps_at, created_at, updated_at'
         )
         .eq('account_id', acctId)
         .maybeSingle();
