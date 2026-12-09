@@ -11,6 +11,10 @@ import {
   engineSendText,
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
+import {
+  requireWorkspaceWhatsAppToken,
+  WHATSAPP_SEND_NOT_CONFIGURED,
+} from '@/lib/whatsapp/require-token'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 
@@ -92,6 +96,16 @@ export async function dispatchInboundToAiReply(
     // Cheap early-out; the authoritative cap check is the atomic claim
     // below (this read can race a concurrent inbound).
     if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
+
+    // Skip before spending LLM tokens or consuming a reply-cap slot when
+    // the workspace is in receive-only mode (no access token).
+    const waCreds = await requireWorkspaceWhatsAppToken(accountId, db, {
+      requirePhoneNumberId: true,
+    })
+    if (!waCreds) {
+      console.warn(`[ai auto-reply] skipped: ${WHATSAPP_SEND_NOT_CONFIGURED}`)
+      return
+    }
 
     const messages = await buildConversationContext(db, conversationId)
     if (messages.length === 0) return

@@ -1,6 +1,9 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
-import { decrypt } from '@/lib/whatsapp/encryption'
+import {
+  requireWorkspaceWhatsAppToken,
+  WHATSAPP_SEND_NOT_CONFIGURED,
+} from '@/lib/whatsapp/require-token'
 import {
   getSubscribedApps,
   verifyPhoneNumber,
@@ -62,34 +65,26 @@ export async function GET() {
     })
   }
 
+  const creds = await requireWorkspaceWhatsAppToken(accountId, supabase, {
+    requirePhoneNumberId: true,
+  })
+  if (!creds) {
+    return NextResponse.json(
+      {
+        error: t('common.whatsappNotConfiguredConnect'),
+        code: WHATSAPP_SEND_NOT_CONFIGURED,
+      },
+      { status: 409 },
+    )
+  }
+
   const { data: config } = await supabase
     .from('whatsapp_config')
-    .select('*')
+    .select('waba_id, registered_at, last_registration_error, subscribed_apps_at')
     .eq('account_id', accountId)
     .maybeSingle()
 
-  if (!config) {
-    return NextResponse.json({
-      live: false,
-      checks: { config_exists: false },
-      message: t('whatsappConfig.noConfigShort'),
-    })
-  }
-
-  let accessToken: string
-  try {
-    accessToken = decrypt(config.access_token)
-  } catch {
-    return NextResponse.json({
-      live: false,
-      checks: {
-        config_exists: true,
-        token_decryptable: false,
-      },
-      message:
-        t('whatsappConfig.tokenUndecryptable'),
-    })
-  }
+  const accessToken = creds.accessToken
 
   const checks: {
     config_exists: boolean
@@ -102,14 +97,14 @@ export async function GET() {
     token_decryptable: true,
     phone_metadata_ok: false,
     waba_subscribed_to_app: null,
-    locally_marked_registered: config.registered_at != null,
+    locally_marked_registered: config?.registered_at != null,
   }
   const errors: string[] = []
 
   // 1. Phone metadata
   try {
     await verifyPhoneNumber({
-      phoneNumberId: config.phone_number_id,
+      phoneNumberId: creds.phoneNumberId,
       accessToken,
     })
     checks.phone_metadata_ok = true
@@ -120,10 +115,11 @@ export async function GET() {
   }
 
   // 2. WABA subscription — only meaningful if we have a waba_id
-  if (config.waba_id) {
+  const wabaId = config?.waba_id ?? creds.wabaId
+  if (wabaId) {
     try {
       const subs = await getSubscribedApps({
-        wabaId: config.waba_id,
+        wabaId,
         accessToken,
       })
       // Meta returns the apps subscribed to this WABA. If the list
@@ -156,8 +152,8 @@ export async function GET() {
     live,
     checks,
     errors,
-    last_registration_error: config.last_registration_error ?? null,
-    registered_at: config.registered_at ?? null,
-    subscribed_apps_at: config.subscribed_apps_at ?? null,
+    last_registration_error: config?.last_registration_error ?? null,
+    registered_at: config?.registered_at ?? null,
+    subscribed_apps_at: config?.subscribed_apps_at ?? null,
   })
 }

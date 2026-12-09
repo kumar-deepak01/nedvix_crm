@@ -598,6 +598,15 @@ async function executeStepsFrom(args: ExecuteArgs): Promise<ScopeOutcome> {
       }
 
       const detail = await runStep(step, args)
+      if (detail === 'skipped (WHATSAPP_SEND_NOT_CONFIGURED)') {
+        results.push({
+          step_id: step.id,
+          step_type: step.step_type,
+          status: 'skipped',
+          detail,
+        })
+        break
+      }
       if (waitsForReply(step)) {
         await parkForReply(step, args)
         results.push({
@@ -742,13 +751,14 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
       const text = interpolate(cfg.text, args)
       if (!text.trim()) throw new Error(tErr('emptyText'))
       const conversationId = await resolveConversationId(args)
-      const { whatsapp_message_id } = await engineSendText({
+      const { whatsapp_message_id, skipped } = await engineSendText({
         accountId: args.automation.account_id,
         userId: args.automation.user_id,
         conversationId,
         contactId: args.contactId,
         text,
       })
+      if (skipped) return 'skipped (WHATSAPP_SEND_NOT_CONFIGURED)'
       return `sent via Meta (${whatsapp_message_id})`
     }
 
@@ -762,13 +772,14 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
       const check = validateInteractivePayload(payload)
       if (!check.ok) throw new Error(check.error)
       const conversationId = await resolveConversationId(args)
-      const { whatsapp_message_id } = await engineSendInteractive({
+      const { whatsapp_message_id, skipped } = await engineSendInteractive({
         accountId: args.automation.account_id,
         userId: args.automation.user_id,
         conversationId,
         contactId: args.contactId,
         payload,
       })
+      if (skipped) return 'skipped (WHATSAPP_SEND_NOT_CONFIGURED)'
       return `interactive sent via Meta (${whatsapp_message_id})`
     }
 
@@ -795,7 +806,7 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
             })
             .map((k) => String(cfg.variables![k]))
         : []
-      const { whatsapp_message_id } = await engineSendTemplate({
+      const { whatsapp_message_id, skipped } = await engineSendTemplate({
         accountId: args.automation.account_id,
         userId: args.automation.user_id,
         conversationId,
@@ -804,6 +815,7 @@ async function runStep(step: AutomationStep, args: ExecuteArgs): Promise<string>
         language: cfg.language,
         params,
       })
+      if (skipped) return 'skipped (WHATSAPP_SEND_NOT_CONFIGURED)'
       return `template sent via Meta (${whatsapp_message_id})`
     }
 

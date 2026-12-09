@@ -23,12 +23,12 @@ const h = vi.hoisted(() => ({
   sendButtons: vi.fn<
     (
       args: Parameters<typeof engineSendInteractiveButtons>[0],
-    ) => Promise<{ whatsapp_message_id: string }>
+    ) => Promise<{ whatsapp_message_id: string; skipped?: boolean }>
   >(async () => ({ whatsapp_message_id: "wamid.3" })),
   sendList: vi.fn<
     (
       args: Parameters<typeof engineSendInteractiveList>[0],
-    ) => Promise<{ whatsapp_message_id: string }>
+    ) => Promise<{ whatsapp_message_id: string; skipped?: boolean }>
   >(async () => ({ whatsapp_message_id: "wamid.4" })),
 }));
 
@@ -621,6 +621,33 @@ describe("send_buttons / send_list interpolate {{vars.*}} (#553)", () => {
         row: expect.objectContaining({
           status: "failed",
           end_reason: "send_buttons_failed",
+        }),
+      }),
+    );
+  });
+
+  it("when send is skipped (no token), does not log message_sent or suspend, and ends run with send_skipped_no_token", async () => {
+    h.sendButtons.mockResolvedValueOnce({ whatsapp_message_id: "", skipped: true });
+
+    const result = await dispatch(text("Alice"));
+
+    expect(result).toMatchObject({ consumed: true, outcome: "completed" });
+    expect(
+      h.state.events.some((e) => e.event_type === "message_sent"),
+    ).toBe(false);
+    expect(h.state.events).toContainEqual(
+      expect.objectContaining({
+        event_type: "error",
+        node_key: "choose",
+        payload: expect.objectContaining({ reason: "send_skipped_no_token" }),
+      }),
+    );
+    expect(h.state.updates).toContainEqual(
+      expect.objectContaining({
+        table: "flow_runs",
+        row: expect.objectContaining({
+          status: "failed",
+          end_reason: "send_skipped_no_token",
         }),
       }),
     );

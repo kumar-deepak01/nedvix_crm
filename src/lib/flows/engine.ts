@@ -406,7 +406,7 @@ async function sendButtonsAndSuspend(
   db: AdminClient,
   run: FlowRunRow,
   node: FlowNodeRow,
-): Promise<{ outcome: "advanced"; node_key: string }> {
+): Promise<{ outcome: "advanced" | "skipped"; node_key: string }> {
   const cfg = node.config as unknown as SendButtonsNodeConfig;
   // Every customer-visible string is interpolated against run.vars —
   // same treatment send_message / collect_input already get (#553).
@@ -415,7 +415,7 @@ async function sendButtonsAndSuspend(
   // Meta byte-for-byte as authored. Interpolation can push a title past
   // Meta's 20-char cap; meta-api's validator throws a descriptive error
   // and the caller logs it — we never truncate silently.
-  const { whatsapp_message_id } = await engineSendInteractiveButtons({
+  const { whatsapp_message_id, skipped } = await engineSendInteractiveButtons({
     accountId: run.account_id,
     userId: run.user_id,
     conversationId: run.conversation_id!,
@@ -428,6 +428,15 @@ async function sendButtonsAndSuspend(
       title: interpolateVars(b.title, run.vars),
     })),
   });
+  if (skipped) {
+    console.warn(`[flows] send_buttons skipped (send_skipped_no_token) for run ${run.id}`);
+    await logEvent(db, run.id, "error", node.node_key, {
+      reason: "send_skipped_no_token",
+      node_type: "send_buttons",
+    });
+    await endRun(db, run.id, "failed", "send_skipped_no_token");
+    return { outcome: "skipped", node_key: node.node_key };
+  }
   await logEvent(db, run.id, "message_sent", node.node_key, {
     node_type: "send_buttons",
     whatsapp_message_id,
@@ -452,11 +461,11 @@ async function sendListAndSuspend(
   db: AdminClient,
   run: FlowRunRow,
   node: FlowNodeRow,
-): Promise<{ outcome: "advanced"; node_key: string }> {
+): Promise<{ outcome: "advanced" | "skipped"; node_key: string }> {
   const cfg = node.config as unknown as SendListNodeConfig;
   // See sendButtonsAndSuspend — interpolate every visible string,
   // never the row `reply_id`.
-  const { whatsapp_message_id } = await engineSendInteractiveList({
+  const { whatsapp_message_id, skipped } = await engineSendInteractiveList({
     accountId: run.account_id,
     userId: run.user_id,
     conversationId: run.conversation_id!,
@@ -474,6 +483,15 @@ async function sendListAndSuspend(
       })),
     })),
   });
+  if (skipped) {
+    console.warn(`[flows] send_list skipped (send_skipped_no_token) for run ${run.id}`);
+    await logEvent(db, run.id, "error", node.node_key, {
+      reason: "send_skipped_no_token",
+      node_type: "send_list",
+    });
+    await endRun(db, run.id, "failed", "send_skipped_no_token");
+    return { outcome: "skipped", node_key: node.node_key };
+  }
   await logEvent(db, run.id, "message_sent", node.node_key, {
     node_type: "send_list",
     whatsapp_message_id,
@@ -658,13 +676,22 @@ async function advanceFromNodeKey(
     if (node.node_type === "send_message") {
       const cfg = node.config as unknown as SendMessageNodeConfig;
       try {
-        const { whatsapp_message_id } = await engineSendText({
+        const { whatsapp_message_id, skipped } = await engineSendText({
           accountId: run.account_id,
     userId: run.user_id,
           conversationId: run.conversation_id!,
           contactId: run.contact_id!,
           text: interpolateVars(cfg.text, run.vars),
         });
+        if (skipped) {
+          console.warn(`[flows] send_message skipped (send_skipped_no_token) for run ${run.id}`);
+          await logEvent(db, run.id, "error", node.node_key, {
+            reason: "send_skipped_no_token",
+            node_type: "send_message",
+          });
+          await endRun(db, run.id, "failed", "send_skipped_no_token");
+          return { outcome: "completed" };
+        }
         await logEvent(db, run.id, "message_sent", node.node_key, {
           node_type: "send_message",
           whatsapp_message_id,
@@ -683,7 +710,7 @@ async function advanceFromNodeKey(
     if (node.node_type === "send_media") {
       const cfg = node.config as unknown as SendMediaNodeConfig;
       try {
-        const { whatsapp_message_id } = await engineSendMedia({
+        const { whatsapp_message_id, skipped } = await engineSendMedia({
           accountId: run.account_id,
     userId: run.user_id,
           conversationId: run.conversation_id!,
@@ -695,6 +722,15 @@ async function advanceFromNodeKey(
             : undefined,
           filename: cfg.filename,
         });
+        if (skipped) {
+          console.warn(`[flows] send_media skipped (send_skipped_no_token) for run ${run.id}`);
+          await logEvent(db, run.id, "error", node.node_key, {
+            reason: "send_skipped_no_token",
+            node_type: "send_media",
+          });
+          await endRun(db, run.id, "failed", "send_skipped_no_token");
+          return { outcome: "completed" };
+        }
         await logEvent(db, run.id, "message_sent", node.node_key, {
           node_type: "send_media",
           media_type: cfg.media_type,
@@ -716,13 +752,22 @@ async function advanceFromNodeKey(
       // wake us up via handleReplyForActiveRun's collect_input branch.
       const cfg = node.config as unknown as CollectInputNodeConfig;
       try {
-        const { whatsapp_message_id } = await engineSendText({
+        const { whatsapp_message_id, skipped } = await engineSendText({
           accountId: run.account_id,
     userId: run.user_id,
           conversationId: run.conversation_id!,
           contactId: run.contact_id!,
           text: interpolateVars(cfg.prompt_text, run.vars),
         });
+        if (skipped) {
+          console.warn(`[flows] collect_input skipped (send_skipped_no_token) for run ${run.id}`);
+          await logEvent(db, run.id, "error", node.node_key, {
+            reason: "send_skipped_no_token",
+            node_type: "collect_input",
+          });
+          await endRun(db, run.id, "failed", "send_skipped_no_token");
+          return { outcome: "completed" };
+        }
         await logEvent(db, run.id, "message_sent", node.node_key, {
           node_type: "collect_input",
           whatsapp_message_id,
@@ -823,7 +868,8 @@ async function advanceFromNodeKey(
       // console.error'd and left the run active + stuck on the prior
       // node with nothing in flow_run_events.
       try {
-        await sendButtonsAndSuspend(db, run, node);
+        const res = await sendButtonsAndSuspend(db, run, node);
+        if (res.outcome === "skipped") return { outcome: "completed" };
       } catch (err) {
         await logEvent(db, run.id, "error", node.node_key, {
           reason: "send_buttons_failed",
@@ -848,7 +894,8 @@ async function advanceFromNodeKey(
     }
     if (node.node_type === "send_list") {
       try {
-        await sendListAndSuspend(db, run, node);
+        const res = await sendListAndSuspend(db, run, node);
+        if (res.outcome === "skipped") return { outcome: "completed" };
       } catch (err) {
         await logEvent(db, run.id, "error", node.node_key, {
           reason: "send_list_failed",
@@ -1180,13 +1227,21 @@ async function handleReplyForActiveRun(
         // Customer typed something we couldn't accept (empty after trim,
         // or var_key missing — rare). Re-send the prompt so they try again.
         const cfg = currentNode.config as unknown as CollectInputNodeConfig;
-        await engineSendText({
+        const { skipped } = await engineSendText({
           accountId: run.account_id,
           userId: run.user_id,
           conversationId: run.conversation_id!,
           contactId: run.contact_id!,
           text: interpolateVars(cfg.prompt_text, run.vars),
         });
+        if (skipped) {
+          console.warn(`[flows] reprompt skipped (send_skipped_no_token) for run ${run.id}`);
+          await logEvent(db, run.id, "error", currentNode.node_key, {
+            reason: "send_skipped_no_token",
+            node_type: "collect_input",
+          });
+          await endRun(db, run.id, "failed", "send_skipped_no_token");
+        }
       }
     } catch (err) {
       await logEvent(db, run.id, "error", currentNode.node_key, {

@@ -57,13 +57,15 @@ interface SendTemplateArgs {
   params?: string[]
 }
 
-export async function engineSendText(args: SendTextArgs): Promise<{ whatsapp_message_id: string }> {
+export async function engineSendText(
+  args: SendTextArgs,
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   return sendViaMeta({ ...args, kind: 'text' })
 }
 
 export async function engineSendTemplate(
   args: SendTemplateArgs,
-): Promise<{ whatsapp_message_id: string }> {
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   return sendViaMeta({ ...args, kind: 'template' })
 }
 
@@ -88,7 +90,7 @@ interface SendInteractiveArgs {
  */
 export async function engineSendInteractive(
   args: SendInteractiveArgs,
-): Promise<{ whatsapp_message_id: string }> {
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   const { payload, accountId, userId, conversationId, contactId } = args
   const common = { accountId, userId, conversationId, contactId }
   if (payload.kind === 'buttons') {
@@ -114,7 +116,9 @@ type SendInput =
   | (SendTextArgs & { kind: 'text' })
   | (SendTemplateArgs & { kind: 'template' })
 
-async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: string }> {
+async function sendViaMeta(
+  input: SendInput,
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   const db = supabaseAdmin()
 
   // Scope the contact + config lookups by account_id, not user_id.
@@ -155,8 +159,8 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     .eq('account_id', input.accountId)
     .single()
   if (configErr || !config || !config.access_token || !config.phone_number_id) {
-    console.warn('[automations] skipped send: WHATSAPP_SEND_NOT_CONFIGURED')
-    return { whatsapp_message_id: '' }
+    console.warn(`[automations] skipped send: ${WHATSAPP_SEND_NOT_CONFIGURED}`)
+    return { whatsapp_message_id: '', skipped: true }
   }
 
   const accessToken = decrypt(config.access_token)

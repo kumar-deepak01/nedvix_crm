@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   engineSendText: vi.fn(),
   loadAccountMetaCredentials: vi.fn(),
   sendTypingIndicator: vi.fn(),
+  requireWorkspaceWhatsAppToken: vi.fn(),
   state: {
     conv: null as Record<string, unknown> | null,
     autoResponders: [] as { id: string }[],
@@ -31,6 +32,10 @@ vi.mock('@/lib/flows/meta-send', () => ({
 }))
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   sendTypingIndicator: h.sendTypingIndicator,
+}))
+vi.mock('@/lib/whatsapp/require-token', () => ({
+  WHATSAPP_SEND_NOT_CONFIGURED: 'WHATSAPP_SEND_NOT_CONFIGURED',
+  requireWorkspaceWhatsAppToken: h.requireWorkspaceWhatsAppToken,
 }))
 vi.mock('./admin-client', () => ({
   supabaseAdmin: () => ({
@@ -134,9 +139,22 @@ beforeEach(() => {
     accessToken: 'tok',
   })
   h.sendTypingIndicator.mockResolvedValue(undefined)
+  h.requireWorkspaceWhatsAppToken.mockResolvedValue({
+    phoneNumberId: 'pn-1',
+    wabaId: null,
+    accessToken: 'tok',
+  })
 })
 
 describe('dispatchInboundToAiReply — eligibility gates', () => {
+  it('skips before generateReply and claim_ai_reply_slot when workspace has no access token', async () => {
+    h.requireWorkspaceWhatsAppToken.mockResolvedValue(null)
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).not.toHaveBeenCalled()
+    expect(h.state.rpcCalls).toHaveLength(0)
+    expect(h.engineSendText).not.toHaveBeenCalled()
+  })
+
   it('claims a slot and sends on the happy path', async () => {
     await dispatchInboundToAiReply(ARGS)
     expect(h.state.rpcCalls).toEqual([

@@ -92,7 +92,7 @@ interface SendTextEngineArgs {
  */
 export async function engineSendText(
   args: SendTextEngineArgs,
-): Promise<{ whatsapp_message_id: string }> {
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   const db = supabaseAdmin()
 
   const { data: contact, error: contactErr } = await db
@@ -129,7 +129,7 @@ export async function engineSendText(
   } catch (err) {
     if (err instanceof Error && err.message === WHATSAPP_SEND_NOT_CONFIGURED) {
       console.warn('[flows] skipped send: WHATSAPP_SEND_NOT_CONFIGURED')
-      return { whatsapp_message_id: '' }
+      return { whatsapp_message_id: '', skipped: true }
     }
     throw err
   }
@@ -216,7 +216,7 @@ interface SendMediaEngineArgs {
  */
 export async function engineSendMedia(
   args: SendMediaEngineArgs,
-): Promise<{ whatsapp_message_id: string }> {
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   const db = supabaseAdmin()
 
   const { data: contact, error: contactErr } = await db
@@ -253,7 +253,7 @@ export async function engineSendMedia(
   } catch (err) {
     if (err instanceof Error && err.message === WHATSAPP_SEND_NOT_CONFIGURED) {
       console.warn('[flows] skipped send: WHATSAPP_SEND_NOT_CONFIGURED')
-      return { whatsapp_message_id: '' }
+      return { whatsapp_message_id: '', skipped: true }
     }
     throw err
   }
@@ -359,7 +359,7 @@ interface SendInteractiveListEngineArgs {
  */
 export async function engineSendInteractiveButtons(
   args: SendInteractiveButtonsEngineArgs,
-): Promise<{ whatsapp_message_id: string }> {
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   return sendInteractiveViaMeta({ ...args, kind: 'buttons' })
 }
 
@@ -369,7 +369,7 @@ export async function engineSendInteractiveButtons(
  */
 export async function engineSendInteractiveList(
   args: SendInteractiveListEngineArgs,
-): Promise<{ whatsapp_message_id: string }> {
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   return sendInteractiveViaMeta({ ...args, kind: 'list' })
 }
 
@@ -379,7 +379,7 @@ type SendInput =
 
 async function sendInteractiveViaMeta(
   input: SendInput,
-): Promise<{ whatsapp_message_id: string }> {
+): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   const db = supabaseAdmin()
 
   // Scope the contact + whatsapp_config lookups by account_id —
@@ -419,7 +419,7 @@ async function sendInteractiveViaMeta(
   } catch (err) {
     if (err instanceof Error && err.message === WHATSAPP_SEND_NOT_CONFIGURED) {
       console.warn('[flows] skipped interactive send: WHATSAPP_SEND_NOT_CONFIGURED')
-      return { whatsapp_message_id: '' }
+      return { whatsapp_message_id: '', skipped: true }
     }
     throw err
   }

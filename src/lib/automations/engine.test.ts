@@ -1223,4 +1223,36 @@ describe("wait_for_reply", () => {
       }
     });
   });
+
+  describe("skipped send without access token", () => {
+    it("logs skipped (WHATSAPP_SEND_NOT_CONFIGURED), does not park for reply, and stops remaining steps", async () => {
+      h.state.steps = [
+        step("btn1", "send_buttons", 0, {
+          kind: "buttons",
+          body: "Pick",
+          buttons: [{ id: "a", title: "A" }],
+          wait_for_reply: true,
+        }),
+        step("msg2", "send_message", 1, say("after")),
+      ];
+      vi.mocked(engineSendInteractive).mockResolvedValueOnce({
+        whatsapp_message_id: "",
+        skipped: true,
+      } as unknown as { whatsapp_message_id: string });
+
+      await trigger("anything");
+
+      expect(h.state.pending).toHaveLength(0);
+      expect(engineSendText).not.toHaveBeenCalled();
+      expect(h.state.logUpdates.at(-1)).toMatchObject({
+        steps_executed: [
+          expect.objectContaining({
+            step_id: "btn1",
+            status: "skipped",
+            detail: "skipped (WHATSAPP_SEND_NOT_CONFIGURED)",
+          }),
+        ],
+      });
+    });
+  });
 });

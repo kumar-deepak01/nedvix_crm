@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SupabaseClient } from '@supabase/supabase-js';
+
+vi.mock('@/lib/whatsapp/encryption', () => ({
+  decrypt: (v: string) => v,
+}));
 
 import { resolveConversationByPhone } from './resolve-conversation';
 import { SendMessageError } from './send-message';
@@ -12,7 +16,7 @@ import { SendMessageError } from './send-message';
 type ContactRow = { id: string; phone: string; name?: string | null };
 
 interface Script {
-  config?: { user_id: string } | null; // whatsapp_config.maybeSingle
+  config?: { user_id: string; access_token?: string | null; phone_number_id?: string | null } | null; // whatsapp_config.maybeSingle
   contactCandidates?: ContactRow[];
   /** Per-call results — overrides contactCandidates. Lets a
    *  test simulate "miss, then hit" for the unique-race path. */
@@ -69,10 +73,30 @@ function makeDb(script: Script): SupabaseClient {
     },
     maybeSingle: () => {
       if (table === 'whatsapp_config')
-        return Promise.resolve({ data: script.config ?? null, error: null });
+        return Promise.resolve({
+          data: script.config
+            ? {
+                phone_number_id: 'pn-1',
+                access_token: 'enc-tok',
+                ...script.config,
+              }
+            : null,
+          error: null,
+        });
       return Promise.resolve({ data: null, error: null });
     },
     single: () => {
+      if (table === 'whatsapp_config')
+        return Promise.resolve({
+          data: script.config
+            ? {
+                phone_number_id: 'pn-1',
+                access_token: 'enc-tok',
+                ...script.config,
+              }
+            : null,
+          error: null,
+        });
       if (table === 'contacts' && mode === 'insert') {
         if (script.insertContactError)
           return Promise.resolve({
@@ -141,17 +165,26 @@ describe('resolveConversationByPhone', () => {
     ).rejects.toMatchObject({ code: 'bad_request', status: 400 });
   });
 
-  it('fails with whatsapp_not_configured when no config owner exists', async () => {
+  it('fails with WHATSAPP_SEND_NOT_CONFIGURED (409) when no config owner exists', async () => {
     const db = makeDb({ config: null });
     await resolveConversationByPhone(db, 'acct', '+14155550123').catch(
       (e: SendMessageError) => {
-        expect(e.code).toBe('whatsapp_not_configured');
-        expect(e.status).toBe(400);
+        expect(e.code).toBe('WHATSAPP_SEND_NOT_CONFIGURED');
+        expect(e.status).toBe(409);
       }
     );
     await expect(
       resolveConversationByPhone(db, 'acct', '+14155550123')
     ).rejects.toBeInstanceOf(SendMessageError);
+  });
+
+  it('fails fast with 409 WHATSAPP_SEND_NOT_CONFIGURED in receive-only mode (access_token NULL) without creating contact or conversation', async () => {
+    const db = makeDb({
+      config: { user_id: 'owner-1', access_token: null, phone_number_id: 'pn-1' },
+    });
+    await expect(
+      resolveConversationByPhone(db, 'acct', '+14155550123')
+    ).rejects.toMatchObject({ code: 'WHATSAPP_SEND_NOT_CONFIGURED', status: 409 });
   });
 
   it('returns the existing contact + conversation without creating', async () => {
