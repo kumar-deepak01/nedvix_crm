@@ -82,11 +82,31 @@ const serviceRole = vi.hoisted(() => ({ lookups: 0 }))
 
 vi.mock('@supabase/supabase-js', () => ({
   createClient: vi.fn(() => ({
-    from: vi.fn(() => {
-      serviceRole.lookups += 1
+    from: vi.fn((table: string) => {
+      const delegate = supabaseMock.from(table)
+      let isDuplicateLookup = false
       const b: Record<string, unknown> = {}
-      for (const m of ['select', 'eq', 'neq']) b[m] = vi.fn(() => b)
-      b.maybeSingle = vi.fn(async () => ({ data: null, error: null }))
+      b.select = vi.fn((...args: unknown[]) => {
+        ;(delegate.select as (...a: unknown[]) => unknown)(...args)
+        return b
+      })
+      b.eq = vi.fn((...args: unknown[]) => {
+        ;(delegate.eq as (...a: unknown[]) => unknown)(...args)
+        return b
+      })
+      b.neq = vi.fn((...args: unknown[]) => {
+        isDuplicateLookup = true
+        serviceRole.lookups += 1
+        ;(delegate.neq as (...a: unknown[]) => unknown)(...args)
+        return b
+      })
+      b.insert = vi.fn((...args: unknown[]) => (delegate.insert as (...a: unknown[]) => unknown)(...args))
+      b.update = vi.fn((...args: unknown[]) => (delegate.update as (...a: unknown[]) => unknown)(...args))
+      b.delete = vi.fn((...args: unknown[]) => (delegate.delete as (...a: unknown[]) => unknown)(...args))
+      b.single = vi.fn(() => (delegate.single as () => Promise<unknown>)())
+      b.maybeSingle = vi.fn(async () =>
+        isDuplicateLookup ? { data: null, error: null } : (delegate.maybeSingle as () => Promise<unknown>)(),
+      )
       return b
     }),
   })),

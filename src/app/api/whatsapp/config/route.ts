@@ -131,9 +131,9 @@ export async function GET() {
       )
     }
 
-    const { data: config, error: configError } = await supabase
+    const { data: config, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
-      .select('phone_number_id, waba_id, access_token, status')
+      .select('phone_number_id, waba_id, access_token, status, connection_mode')
       .eq('account_id', accountId)
       .maybeSingle()
 
@@ -149,7 +149,21 @@ export async function GET() {
       return NextResponse.json(
         {
           connected: false,
+          has_access_token: false,
           reason: 'no_config',
+          message: t('whatsappConfig.noConfig'),
+        },
+        { status: 200 }
+      )
+    }
+
+    if (!config.access_token || !config.phone_number_id) {
+      return NextResponse.json(
+        {
+          connected: false,
+          has_access_token: false,
+          connection_mode: config.connection_mode ?? 'own_app',
+          reason: 'no_token',
           message: t('whatsappConfig.noConfig'),
         },
         { status: 200 }
@@ -389,9 +403,9 @@ export async function POST(request: Request) {
     // around), and we need the stored verify_token — the settings form
     // never shows it, so a save that leaves the field blank must keep it
     // rather than null it out.
-    const { data: existing } = await supabase
+    const { data: existing } = await supabaseAdmin()
       .from('whatsapp_config')
-      .select('id, registered_at, phone_number_id, verify_token')
+      .select('id, registered_at, phone_number_id, verify_token, app_secret')
       .eq('account_id', accountId)
       .maybeSingle()
 
@@ -503,6 +517,7 @@ export async function POST(request: Request) {
       access_token: encryptedAccessToken,
       verify_token: encryptedVerifyToken,
       connection_type: 'manual_api',
+      connection_mode: 'manual_api',
       coexistence_connection_id: null,
       status: registrationError ? 'disconnected' : 'connected',
       connected_at: registrationError ? null : new Date().toISOString(),
@@ -513,7 +528,7 @@ export async function POST(request: Request) {
     }
 
     if (existing) {
-      const { error: updateError } = await supabase
+      const { error: updateError } = await supabaseAdmin()
         .from('whatsapp_config')
         .update(baseRow)
         .eq('account_id', accountId)
@@ -530,7 +545,7 @@ export async function POST(request: Request) {
       // (NOT NULL post-017, UNIQUE so duplicates trip the constraint
       // up-front), `user_id` is the audit column identifying which
       // member of the account saved the config.
-      const { error: insertError } = await supabase
+      const { error: insertError } = await supabaseAdmin()
         .from('whatsapp_config')
         .insert({
           account_id: accountId,

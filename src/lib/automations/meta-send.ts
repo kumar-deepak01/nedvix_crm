@@ -5,6 +5,7 @@ import {
   engineSendInteractiveList,
 } from '@/lib/flows/meta-send'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { WHATSAPP_SEND_NOT_CONFIGURED } from '@/lib/whatsapp/require-token'
 import {
   phoneVariants,
   isRecipientNotAllowedError,
@@ -153,8 +154,9 @@ async function sendViaMeta(input: SendInput): Promise<{ whatsapp_message_id: str
     .select('*')
     .eq('account_id', input.accountId)
     .single()
-  if (configErr || !config) {
-    throw new Error(t('send.notConfigured'))
+  if (configErr || !config || !config.access_token || !config.phone_number_id) {
+    console.warn('[automations] skipped send: WHATSAPP_SEND_NOT_CONFIGURED')
+    return { whatsapp_message_id: '' }
   }
 
   const accessToken = decrypt(config.access_token)

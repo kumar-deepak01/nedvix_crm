@@ -34,6 +34,10 @@ import {
   interactivePayloadPreviewText,
   type InteractiveMessagePayload,
 } from '@/lib/whatsapp/interactive';
+import {
+  requireWorkspaceWhatsAppToken,
+  WHATSAPP_SEND_NOT_CONFIGURED,
+} from '@/lib/whatsapp/require-token';
 import { decrypt, encrypt, isLegacyFormat } from '@/lib/whatsapp/encryption';
 import { supabaseAdmin } from '@/lib/flows/admin-client';
 import {
@@ -258,38 +262,20 @@ export async function sendMessageToConversation(
   const hasValidPhone = resolvedTarget.isPhone;
   const sanitizedPhone = hasValidPhone ? sendTarget : '';
 
-  // WhatsApp config, account-scoped.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
-
-  if (configError || !config) {
+  // WhatsApp config, account-scoped (server-side token resolution).
+  const creds = await requireWorkspaceWhatsAppToken(accountId, db, { requirePhoneNumberId: true });
+  if (!creds) {
     throw new SendMessageError(
-      'whatsapp_not_configured',
-      'WhatsApp not configured. Please set up your WhatsApp integration first.',
-      400
+      WHATSAPP_SEND_NOT_CONFIGURED,
+      'WhatsApp send token is not configured. Add an Access Token in Settings to reply.',
+      409
     );
   }
-
-  const accessToken = decrypt(config.access_token);
-
-  // Self-heal legacy CBC ciphertexts. Fire-and-forget; idempotent.
-  if (isLegacyFormat(config.access_token)) {
-    void db
-      .from('whatsapp_config')
-      .update({ access_token: encrypt(accessToken) })
-      .eq('id', config.id)
-      .then(({ error }: { error: { message: string } | null }) => {
-        if (error) {
-          console.warn(
-            '[send-message] access_token GCM upgrade failed:',
-            error.message
-          );
-        }
-      });
-  }
+  const config = {
+    phone_number_id: creds.phoneNumberId,
+    waba_id: creds.wabaId,
+  };
+  const accessToken = creds.accessToken;
 
   // Resolve the reply target to its Meta message_id. The parent must
   // belong to this same conversation — otherwise a caller could quote

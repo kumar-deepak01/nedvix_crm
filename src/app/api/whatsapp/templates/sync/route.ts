@@ -5,7 +5,7 @@ import {
   requireRole,
   toErrorResponse,
 } from '@/lib/auth/account'
-import { decrypt } from '@/lib/whatsapp/encryption'
+import { requireWorkspaceWhatsAppToken, WHATSAPP_SEND_NOT_CONFIGURED } from '@/lib/whatsapp/require-token'
 import { normalizeStatus } from '@/lib/whatsapp/template-status-normalize'
 import type { TemplateButton, TemplateSampleValues } from '@/types'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
@@ -142,23 +142,15 @@ export async function POST() {
     const limit = checkRateLimit(`whatsapp-admin:${userId}`, RATE_LIMITS.whatsappAdmin)
     if (!limit.success) return rateLimitResponse(limit)
 
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('*')
-      .eq('account_id', accountId)
-      .single()
-
-    if (configError || !config) {
+    const creds = await requireWorkspaceWhatsAppToken(accountId, supabase)
+    if (!creds) {
       return NextResponse.json(
-        {
-          error:
-            t('common.whatsappNotConfiguredConnect'),
-        },
-        { status: 400 },
+        { error: t('common.whatsappNotConfiguredConnect'), code: WHATSAPP_SEND_NOT_CONFIGURED },
+        { status: 409 },
       )
     }
 
-    if (!config.waba_id) {
+    if (!creds.wabaId) {
       return NextResponse.json(
         {
           error:
@@ -168,7 +160,8 @@ export async function POST() {
       )
     }
 
-    const accessToken = decrypt(config.access_token)
+    const accessToken = creds.accessToken
+    const config = { waba_id: creds.wabaId }
 
     const metaTemplates: MetaTemplate[] = []
     let nextUrl:

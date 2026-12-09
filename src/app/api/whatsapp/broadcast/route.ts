@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api'
-import { decrypt } from '@/lib/whatsapp/encryption'
+import {
+  requireWorkspaceWhatsAppToken,
+  WHATSAPP_SEND_NOT_CONFIGURED,
+} from '@/lib/whatsapp/require-token'
 import type { SendTimeParams } from '@/lib/whatsapp/template-send-builder'
 import { resolveTemplateRow } from '@/lib/whatsapp/template-body'
 import {
@@ -123,23 +126,18 @@ export async function POST(request: Request) {
       )
     }
 
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('*')
-      .eq('account_id', accountId)
-      .single()
-
-    if (configError || !config) {
+    const creds = await requireWorkspaceWhatsAppToken(accountId, supabase)
+    if (!creds) {
       return NextResponse.json(
         {
-          error:
-            t('common.whatsappNotConfiguredSetup'),
+          error: t('common.whatsappNotConfiguredSetup'),
+          code: WHATSAPP_SEND_NOT_CONFIGURED,
         },
-        { status: 400 }
+        { status: 409 }
       )
     }
-
-    const accessToken = decrypt(config.access_token)
+    const config = { phone_number_id: creds.phoneNumberId }
+    const accessToken = creds.accessToken
 
     // Load the template row once so sendTemplateMessage can build
     // header + button components on each iteration. Loading inside

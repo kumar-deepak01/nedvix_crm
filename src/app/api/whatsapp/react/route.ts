@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
-import { decrypt } from '@/lib/whatsapp/encryption';
+import {
+  requireWorkspaceWhatsAppToken,
+  WHATSAPP_SEND_NOT_CONFIGURED,
+} from '@/lib/whatsapp/require-token';
 import { resolveContactSendTarget } from '@/lib/whatsapp/wa-identity';
 import {
   checkRateLimit,
@@ -99,20 +102,18 @@ export async function POST(request: Request) {
     }
 
     // WhatsApp config + access token. Account-scoped post-multi-user.
-    const { data: config, error: configError } = await supabase
-      .from('whatsapp_config')
-      .select('phone_number_id, access_token')
-      .eq('account_id', accountId)
-      .single();
-
-    if (configError || !config) {
+    const creds = await requireWorkspaceWhatsAppToken(accountId, supabase);
+    if (!creds) {
       return NextResponse.json(
-        { error: t('common.whatsappNotConfiguredDot') },
-        { status: 400 },
+        {
+          error: t('common.whatsappNotConfiguredDot'),
+          code: WHATSAPP_SEND_NOT_CONFIGURED,
+        },
+        { status: 409 },
       );
     }
-
-    const accessToken = decrypt(config.access_token);
+    const config = { phone_number_id: creds.phoneNumberId };
+    const accessToken = creds.accessToken;
 
     try {
       await sendReactionMessage({

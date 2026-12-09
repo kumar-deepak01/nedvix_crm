@@ -9,6 +9,7 @@ import {
 } from '@/lib/whatsapp/meta-api'
 import type { InteractiveMessagePayload } from '@/lib/whatsapp/interactive'
 import { decrypt } from '@/lib/whatsapp/encryption'
+import { WHATSAPP_SEND_NOT_CONFIGURED } from '@/lib/whatsapp/require-token'
 import {
   phoneVariants,
   isRecipientNotAllowedError,
@@ -50,8 +51,8 @@ export async function loadAccountMetaCredentials(
     .select('phone_number_id, access_token')
     .eq('account_id', accountId)
     .single()
-  if (configErr || !config) {
-    throw new Error(t('send.notConfigured'))
+  if (configErr || !config || !config.access_token || !config.phone_number_id) {
+    throw new Error(WHATSAPP_SEND_NOT_CONFIGURED)
   }
   return {
     phoneNumberId: config.phone_number_id,
@@ -118,10 +119,20 @@ export async function engineSendText(
   }
   const sanitized = sendTarget.target
 
-  const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-    db,
-    args.accountId,
-  )
+  let phoneNumberId: string
+  let accessToken: string
+  try {
+    ;({ phoneNumberId, accessToken } = await loadAccountMetaCredentials(
+      db,
+      args.accountId,
+    ))
+  } catch (err) {
+    if (err instanceof Error && err.message === WHATSAPP_SEND_NOT_CONFIGURED) {
+      console.warn('[flows] skipped send: WHATSAPP_SEND_NOT_CONFIGURED')
+      return { whatsapp_message_id: '' }
+    }
+    throw err
+  }
 
   const attempt = async (phone: string): Promise<string> => {
     const r = await sendTextMessage({
@@ -232,10 +243,20 @@ export async function engineSendMedia(
   }
   const sanitized = sendTarget.target
 
-  const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-    db,
-    args.accountId,
-  )
+  let phoneNumberId: string
+  let accessToken: string
+  try {
+    ;({ phoneNumberId, accessToken } = await loadAccountMetaCredentials(
+      db,
+      args.accountId,
+    ))
+  } catch (err) {
+    if (err instanceof Error && err.message === WHATSAPP_SEND_NOT_CONFIGURED) {
+      console.warn('[flows] skipped send: WHATSAPP_SEND_NOT_CONFIGURED')
+      return { whatsapp_message_id: '' }
+    }
+    throw err
+  }
 
   const attempt = async (phone: string): Promise<string> => {
     const r = await sendMediaMessage({
@@ -388,10 +409,20 @@ async function sendInteractiveViaMeta(
   }
   const sanitized = sendTarget.target
 
-  const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-    db,
-    input.accountId,
-  )
+  let phoneNumberId: string
+  let accessToken: string
+  try {
+    ;({ phoneNumberId, accessToken } = await loadAccountMetaCredentials(
+      db,
+      input.accountId,
+    ))
+  } catch (err) {
+    if (err instanceof Error && err.message === WHATSAPP_SEND_NOT_CONFIGURED) {
+      console.warn('[flows] skipped interactive send: WHATSAPP_SEND_NOT_CONFIGURED')
+      return { whatsapp_message_id: '' }
+    }
+    throw err
+  }
 
   const attempt = async (phone: string): Promise<string> => {
     if (input.kind === 'buttons') {

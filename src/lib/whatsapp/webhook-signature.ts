@@ -51,6 +51,25 @@ function signatureMatches(rawBody: string, signatureHeader: string, secret: stri
   return crypto.timingSafeEqual(a, b)
 }
 
+export function verifyMetaWebhookSignatureWithSecrets(
+  rawBody: string,
+  signatureHeader: string | null,
+  secrets: string[],
+): { valid: boolean; matchedIndices: number[] } {
+  if (!signatureHeader || !signatureHeader.startsWith('sha256=') || secrets.length === 0) {
+    return { valid: false, matchedIndices: [] }
+  }
+
+  const matchedIndices: number[] = []
+  for (let i = 0; i < secrets.length; i++) {
+    const s = secrets[i]
+    if (s && signatureMatches(rawBody, signatureHeader, s)) {
+      matchedIndices.push(i)
+    }
+  }
+  return { valid: matchedIndices.length > 0, matchedIndices }
+}
+
 export function verifyMetaWebhookSignature(
   rawBody: string,
   signatureHeader: string | null,
@@ -65,18 +84,7 @@ export function verifyMetaWebhookSignature(
     return false
   }
 
-  if (!signatureHeader) return false
-  if (!signatureHeader.startsWith('sha256=')) return false
-
-  // Deliberately no early return inside the loop's compare: every
-  // candidate is checked with timingSafeEqual, and the loop cost is
-  // proportional to the number of configured apps (public knowledge
-  // from the operator's point of view), not to the secret contents.
-  let ok = false
-  for (const secret of secrets) {
-    if (signatureMatches(rawBody, signatureHeader, secret)) ok = true
-  }
-  return ok
+  return verifyMetaWebhookSignatureWithSecrets(rawBody, signatureHeader, secrets).valid
 }
 
 export function verifyTokenMatches(stored: string, presented: string): boolean {

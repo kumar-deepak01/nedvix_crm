@@ -19,7 +19,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 
 import { sendTemplateMessage } from '@/lib/whatsapp/meta-api';
-import { decrypt } from '@/lib/whatsapp/encryption';
+import { requireWorkspaceWhatsAppToken, WHATSAPP_SEND_NOT_CONFIGURED } from '@/lib/whatsapp/require-token';
 import {
   parseInternationalPhone,
   phoneVariants,
@@ -113,19 +113,16 @@ export async function createBroadcast(
 
   // Config (fail fast + provides the audit trail owner already resolved
   // by the caller). Meta send needs phone_number_id + decrypted token.
-  const { data: config, error: configError } = await db
-    .from('whatsapp_config')
-    .select('*')
-    .eq('account_id', accountId)
-    .single();
-  if (configError || !config) {
+  const creds = await requireWorkspaceWhatsAppToken(accountId, db);
+  if (!creds) {
     throw new BroadcastError(
-      'whatsapp_not_configured',
-      'WhatsApp not configured. Please set up your WhatsApp integration first.',
-      400
+      WHATSAPP_SEND_NOT_CONFIGURED,
+      'WhatsApp sending not configured. Please add an Access Token in Settings.',
+      409
     );
   }
-  const accessToken = decrypt(config.access_token);
+  const accessToken = creds.accessToken;
+  const config = { phone_number_id: creds.phoneNumberId };
 
   // Template row (once) for header/button components; guard a
   // malformed local row rather than N identical opaque failures.

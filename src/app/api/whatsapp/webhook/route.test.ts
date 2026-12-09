@@ -59,25 +59,48 @@ vi.mock('@supabase/supabase-js', () => ({
   createClient: () => ({
     from(table: string) {
       switch (table) {
-        case 'whatsapp_config':
-          return {
-            select: (columns: string) => ({
+        case 'whatsapp_config': {
+          const row = {
+            id: 'cfg-1',
+            account_id: 'acc-1',
+            user_id: 'user-1',
+            access_token: 'enc',
+            app_secret: null,
+            last_signature_failure_at: null,
+            last_inbound_at: null,
+            mirror_inbound_media: h.state.mirrorInboundMedia,
+          }
+          const makeQ = (columns = '') => {
+            let lastVal: unknown = undefined
+            const q: Record<string, unknown> = {
               eq: (_column: string, value: unknown) => {
-                h.state.whatsappConfigLookups.push({ columns, value })
-                return Promise.resolve({
-                  data: [
-                    {
-                      account_id: 'acc-1',
-                      user_id: 'user-1',
-                      access_token: 'enc',
-                      mirror_inbound_media: h.state.mirrorInboundMedia,
-                    },
-                  ],
-                  error: null,
-                })
+                lastVal = value
+                if (!columns.includes('app_secret')) {
+                  h.state.whatsappConfigLookups.push({ columns, value })
+                }
+                return q
               },
+              is: () => q,
+              not: () => q,
+              limit: () => q,
+              maybeSingle: () => Promise.resolve({ data: row, error: null }),
+              then: (resolve: (v: unknown) => unknown) => {
+                if (lastVal !== undefined) {
+                  // already pushed
+                }
+                return resolve({ data: [row], error: null })
+              },
+            }
+            return q
+          }
+          return {
+            select: (columns: string) => makeQ(columns),
+            update: () => ({
+              eq: () => Promise.resolve({ data: null, error: null }),
+              is: () => ({ select: () => ({ maybeSingle: () => Promise.resolve({ data: row, error: null }) }) }),
             }),
           }
+        }
         case 'conversations':
           // findOrCreateConversation: select().eq().eq().order().limit()
           return {
@@ -254,6 +277,9 @@ vi.mock('@/lib/contacts/dedupe', () => ({
 
 vi.mock('@/lib/whatsapp/webhook-signature', () => ({
   verifyMetaWebhookSignature: () => true,
+  parseAppSecrets: (raw?: string | null) => (raw ? [raw] : []),
+  verifyMetaWebhookSignatureWithSecrets: () => ({ valid: true, matchedIndices: [0] }),
+  verifyTokenMatches: () => true,
 }))
 vi.mock('@/lib/whatsapp/template-webhook', () => ({
   isTemplateWebhookField: (field: string) =>

@@ -117,6 +117,19 @@ export function WhatsAppConfig() {
   const [mirrorMedia, setMirrorMedia] = useState(true);
   const [savingMirror, setSavingMirror] = useState(false);
 
+  // Own-App Webhook Connection state (Step 1)
+  const [hasAccessToken, setHasAccessToken] = useState(false);
+  const [hasAppSecret, setHasAppSecret] = useState(false);
+  const [editingAppSecret, setEditingAppSecret] = useState(false);
+  const [appSecretInput, setAppSecretInput] = useState('');
+  const [webhookAppId, setWebhookAppId] = useState('');
+  const [webhookVerifyTokenDisplay, setWebhookVerifyTokenDisplay] = useState('');
+  const [webhookVerifiedAt, setWebhookVerifiedAt] = useState<string | null>(null);
+  const [lastInboundAt, setLastInboundAt] = useState<string | null>(null);
+  const [lastSignatureFailureAt, setLastSignatureFailureAt] = useState<string | null>(null);
+  const [savingWebhook, setSavingWebhook] = useState(false);
+  const [regeneratingVerify, setRegeneratingVerify] = useState(false);
+
   // True once /register has succeeded on Meta's side (timestamp set
   // in the row). When false, the saved config is metadata-only and
   // Meta will silently drop every inbound event — that's the
@@ -152,7 +165,9 @@ export function WhatsAppConfig() {
       // remains accurate.
       const { data, error } = await supabase
         .from('whatsapp_config')
-        .select('*')
+        .select(
+          'id, account_id, user_id, phone_number_id, waba_id, display_phone_number, verified_name, quality_rating, status, mirror_inbound_media, connection_type, connection_mode, app_id, webhook_verified_at, last_inbound_at, last_signature_failure_at, registered_at, last_registration_error, subscribed_apps_at, created_at, updated_at'
+        )
         .eq('account_id', acctId)
         .maybeSingle();
 
@@ -161,20 +176,21 @@ export function WhatsAppConfig() {
       }
 
       if (data) {
-        setConfig(data);
+        setConfig(data as unknown as WhatsAppConfigType);
         setPhoneNumberId(data.phone_number_id || '');
         setWabaId(data.waba_id || '');
-        setAccessToken(MASKED_TOKEN);
-        // Same treatment as the access token: the row carries the encrypted
-        // value, which is enough to know one exists. Show a mask instead of
-        // an empty box so nobody concludes the token was never saved.
-        setVerifyToken(data.verify_token ? MASKED_TOKEN : '');
+        setAccessToken('');
+        setVerifyToken('');
         setVerifyEdited(false);
         setPin('');
         setTokenEdited(false);
         // Undefined on a row read before migration 039 — treat that as
         // on, matching the webhook's own default.
         setMirrorMedia(data.mirror_inbound_media !== false);
+        setWebhookAppId((data as Record<string, unknown>).app_id as string || '');
+        setWebhookVerifiedAt(((data as Record<string, unknown>).webhook_verified_at as string | null) ?? null);
+        setLastInboundAt(((data as Record<string, unknown>).last_inbound_at as string | null) ?? null);
+        setLastSignatureFailureAt(((data as Record<string, unknown>).last_signature_failure_at as string | null) ?? null);
       } else {
         setConfig(null);
         setPhoneNumberId('');
@@ -185,6 +201,38 @@ export function WhatsAppConfig() {
         setTokenEdited(false);
         setVerifyEdited(false);
         setMirrorMedia(true);
+        setHasAccessToken(false);
+        setHasAppSecret(false);
+        setWebhookAppId('');
+        setWebhookVerifyTokenDisplay('');
+        setWebhookVerifiedAt(null);
+        setLastInboundAt(null);
+        setLastSignatureFailureAt(null);
+      }
+
+      // Fetch admin-only webhook-config metadata (never returns app_secret or access_token)
+      try {
+        const whRes = await fetch('/api/whatsapp/webhook-config', { method: 'GET' });
+        if (whRes.ok) {
+          const wh = await whRes.json();
+          setHasAppSecret(Boolean(wh.has_app_secret));
+          setHasAccessToken(Boolean(wh.has_access_token));
+          if (wh.has_access_token) {
+            setAccessToken(MASKED_TOKEN);
+          }
+          if (wh.verify_token) {
+            setWebhookVerifyTokenDisplay(wh.verify_token);
+            setVerifyToken(MASKED_TOKEN);
+          } else {
+            setWebhookVerifyTokenDisplay('');
+          }
+          setWebhookAppId(wh.app_id || '');
+          setWebhookVerifiedAt(wh.webhook_verified_at ?? null);
+          setLastInboundAt(wh.last_inbound_at ?? null);
+          setLastSignatureFailureAt(wh.last_signature_failure_at ?? null);
+        }
+      } catch {
+        // Non-admin or transient error — keep defaults
       }
       // Clear any stale probe result when reloading the row.
       setRegistrationProbe(null);
@@ -280,7 +328,7 @@ export function WhatsAppConfig() {
       toast.error(t('wabaIdNotNumeric'));
       return;
     }
-    if (!config && (!accessToken.trim() || !tokenEdited)) {
+    if (!hasAccessToken && (!accessToken.trim() || !tokenEdited)) {
       toast.error(t('accessTokenRequired'));
       return;
     }
@@ -311,7 +359,7 @@ export function WhatsAppConfig() {
 
       if (tokenEdited && accessToken !== MASKED_TOKEN && accessToken.trim()) {
         payload.access_token = accessToken.trim();
-      } else if (config) {
+      } else if (hasAccessToken) {
         // Existing config — reuse stored encrypted token by decrypting on the
         // server. But our POST handler requires an access_token to verify
         // with Meta. If the user didn't change the token, we need to signal
@@ -540,6 +588,79 @@ export function WhatsAppConfig() {
     </div>
   );
 
+  async function handleSaveWebhookConfig() {
+    if (editingAppSecret && !appSecretInput.trim()) {
+      toast.error(t('appSecretRequired'));
+      return;
+    }
+    try {
+      setSavingWebhook(true);
+      const body: Record<string, unknown> = {
+        app_id: webhookAppId.trim() || null,
+      };
+      if (editingAppSecret && appSecretInput.trim()) {
+        body.app_secret = appSecretInput.trim();
+      }
+      const res = await fetch('/api/whatsapp/webhook-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || t('saveFailed'));
+        return;
+      }
+      setHasAppSecret(Boolean(data.has_app_secret));
+      setHasAccessToken(Boolean(data.has_access_token));
+      if (data.verify_token) {
+        setWebhookVerifyTokenDisplay(data.verify_token);
+      }
+      setWebhookAppId(data.app_id || '');
+      setWebhookVerifiedAt(data.webhook_verified_at ?? null);
+      setLastInboundAt(data.last_inbound_at ?? null);
+      setLastSignatureFailureAt(data.last_signature_failure_at ?? null);
+      setAppSecretInput('');
+      setEditingAppSecret(false);
+      toast.success(t('webhookSaved'));
+      if (accountId) await fetchConfig(accountId);
+    } catch {
+      toast.error(t('saveFailed'));
+    } finally {
+      setSavingWebhook(false);
+    }
+  }
+
+  async function handleRegenerateVerifyToken() {
+    try {
+      setRegeneratingVerify(true);
+      const res = await fetch('/api/whatsapp/webhook-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ regenerate_verify_token: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast.error(data.error || t('saveFailed'));
+        return;
+      }
+      if (data.verify_token) {
+        setWebhookVerifyTokenDisplay(data.verify_token);
+      }
+      toast.success(t('verifyTokenRegenerated'));
+    } catch {
+      toast.error(t('saveFailed'));
+    } finally {
+      setRegeneratingVerify(false);
+    }
+  }
+
+  function handleCopyVerifyToken() {
+    if (!webhookVerifyTokenDisplay) return;
+    navigator.clipboard.writeText(webhookVerifyTokenDisplay);
+    toast.success(t('verifyTokenCopied'));
+  }
+
   return (
     <section className="animate-in fade-in-50 duration-200">
       <SettingsPanelHead
@@ -599,6 +720,185 @@ export function WhatsAppConfig() {
             </div>
           </Alert>
         )}
+
+        {/* Webhook Connection (Step 1: Own-App receive-only or paired) */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-foreground">{t('webhookConnectionTitle')}</CardTitle>
+            <CardDescription className="text-muted-foreground">
+              {t('webhookConnectionDesc')}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            {/* Webhook status line */}
+            <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs">
+              {lastSignatureFailureAt &&
+              (!lastInboundAt ||
+                new Date(lastSignatureFailureAt) > new Date(lastInboundAt)) ? (
+                <div className="flex items-center gap-2 text-amber-400">
+                  <AlertTriangle className="size-4 shrink-0" />
+                  <span>{t('webhookSignatureMismatch')}</span>
+                </div>
+              ) : lastInboundAt ? (
+                <div className="flex items-center gap-2 text-emerald-400">
+                  <CheckCircle2 className="size-4 shrink-0" />
+                  <span>
+                    {t('webhookReceivingMessages', {
+                      time: new Date(lastInboundAt).toLocaleString(),
+                    })}
+                  </span>
+                </div>
+              ) : webhookVerifiedAt ? (
+                <div className="flex items-center gap-2 text-emerald-400">
+                  <CheckCircle2 className="size-4 shrink-0" />
+                  <span>{t('webhookVerified')}</span>
+                </div>
+              ) : (
+                <div className="flex items-center gap-2 text-muted-foreground">
+                  <XCircle className="size-4 shrink-0" />
+                  <span>{t('webhookNotVerified')}</span>
+                </div>
+              )}
+            </div>
+
+            {/* Callback URL */}
+            <div className="space-y-2">
+              <Label className="text-muted-foreground">{t('webhookUrl')}</Label>
+              <div className="flex gap-2">
+                <Input
+                  readOnly
+                  value={webhookUrl}
+                  className="bg-muted border-border text-muted-foreground font-mono text-sm"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={handleCopyWebhookUrl}
+                  className="shrink-0 border-border text-muted-foreground hover:text-foreground hover:bg-muted"
+                >
+                  <Copy className="size-4" />
+                </Button>
+              </div>
+            </div>
+
+            {/* Verify Token */}
+            <div className="space-y-2">
+              <Label className="text-muted-foreground">{t('webhookVerifyToken')}</Label>
+              <div className="flex gap-2">
+                <Input
+                  readOnly
+                  value={webhookVerifyTokenDisplay}
+                  placeholder={t('verifyTokenAutoPlaceholder')}
+                  className="bg-muted border-border text-muted-foreground font-mono text-sm"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={handleCopyVerifyToken}
+                  disabled={!webhookVerifyTokenDisplay}
+                  className="shrink-0 border-border text-muted-foreground hover:text-foreground hover:bg-muted"
+                >
+                  <Copy className="size-4" />
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={handleRegenerateVerifyToken}
+                  disabled={regeneratingVerify || !canEditSettings}
+                  className="shrink-0 border-border text-muted-foreground hover:text-foreground hover:bg-muted"
+                >
+                  {regeneratingVerify ? (
+                    <Loader2 className="size-4 animate-spin" />
+                  ) : (
+                    t('regenerate')
+                  )}
+                </Button>
+              </div>
+            </div>
+
+            {/* Meta App Secret */}
+            <div className="space-y-2">
+              <Label className="text-muted-foreground">{t('appSecretLabel')}</Label>
+              {hasAppSecret && !editingAppSecret ? (
+                <div className="flex gap-2">
+                  <Input
+                    readOnly
+                    value={MASKED_TOKEN}
+                    className="bg-muted border-border text-muted-foreground"
+                  />
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setEditingAppSecret(true);
+                      setAppSecretInput('');
+                    }}
+                    disabled={!canEditSettings}
+                    className="shrink-0 border-border text-muted-foreground hover:text-foreground hover:bg-muted"
+                  >
+                    {t('replace')}
+                  </Button>
+                </div>
+              ) : (
+                <div className="flex gap-2">
+                  <Input
+                    type="password"
+                    placeholder={t('appSecretPlaceholder')}
+                    value={appSecretInput}
+                    onChange={(e) => setAppSecretInput(e.target.value)}
+                    className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+                  />
+                  {hasAppSecret && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => {
+                        setEditingAppSecret(false);
+                        setAppSecretInput('');
+                      }}
+                      className="shrink-0 border-border text-muted-foreground hover:text-foreground hover:bg-muted"
+                    >
+                      {t('cancel')}
+                    </Button>
+                  )}
+                </div>
+              )}
+              <p className="text-xs text-muted-foreground">{t('appSecretHint')}</p>
+            </div>
+
+            {/* Meta App ID (optional) */}
+            <div className="space-y-2">
+              <Label className="text-muted-foreground">
+                {t('appIdLabel')}
+                <span className="ml-1 text-muted-foreground">{t('optional')}</span>
+              </Label>
+              <Input
+                placeholder={t('appIdPlaceholder')}
+                value={webhookAppId}
+                onChange={(e) => setWebhookAppId(e.target.value)}
+                className="bg-muted border-border text-foreground placeholder:text-muted-foreground"
+              />
+            </div>
+
+            <Button
+              type="button"
+              onClick={handleSaveWebhookConfig}
+              disabled={savingWebhook || !canEditSettings}
+              className="bg-primary hover:bg-primary/90 text-primary-foreground"
+            >
+              {savingWebhook ? (
+                <>
+                  <Loader2 className="size-4 animate-spin" />
+                  {t('saving')}
+                </>
+              ) : (
+                t('saveWebhookConfig')
+              )}
+            </Button>
+          </CardContent>
+        </Card>
 
         {/* Connection Status */}
         <Alert className="bg-card border-border">
@@ -743,7 +1043,7 @@ export function WhatsAppConfig() {
         {/* API Credentials */}
         <Card>
           <CardHeader>
-            <CardTitle className="text-foreground">{t('apiCredentialsTitle')}</CardTitle>
+            <CardTitle className="text-foreground">{t('apiCredentialsOptionalTitle')}</CardTitle>
             <CardDescription className="text-muted-foreground">
               {t('apiCredentialsDesc')}
             </CardDescription>
@@ -796,7 +1096,7 @@ export function WhatsAppConfig() {
                   {showToken ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
                 </button>
               </div>
-              {config && !tokenEdited && (
+              {hasAccessToken && !tokenEdited && (
                 <p className="text-xs text-muted-foreground">
                   {t('tokenHidden')}
                 </p>
@@ -846,36 +1146,6 @@ export function WhatsAppConfig() {
               <p className="text-xs text-muted-foreground leading-relaxed">
                 <span dangerouslySetInnerHTML={{ __html: t('pinHint') }} />
               </p>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Webhook URL */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-foreground">{t('webhookTitle')}</CardTitle>
-            <CardDescription className="text-muted-foreground">
-              {t('webhookDesc')}
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="space-y-2">
-              <Label className="text-muted-foreground">{t('webhookUrl')}</Label>
-              <div className="flex gap-2">
-                <Input
-                  readOnly
-                  value={webhookUrl}
-                  className="bg-muted border-border text-muted-foreground font-mono text-sm"
-                />
-                <Button
-                  variant="outline"
-                  size="icon"
-                  onClick={handleCopyWebhookUrl}
-                  className="shrink-0 border-border text-muted-foreground hover:text-foreground hover:bg-muted"
-                >
-                  <Copy className="size-4" />
-                </Button>
-              </div>
             </div>
           </CardContent>
         </Card>
@@ -936,7 +1206,7 @@ export function WhatsAppConfig() {
           <Button
             variant="outline"
             onClick={handleTestConnection}
-            disabled={testing || !config}
+            disabled={testing || !hasAccessToken}
             className="border-border text-muted-foreground hover:text-foreground hover:bg-muted"
           >
             {testing ? (

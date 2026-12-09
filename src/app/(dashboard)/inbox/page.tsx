@@ -63,6 +63,7 @@ function InboxPageInner() {
   const [whatsappConnected, setWhatsappConnected] = useState<boolean | null>(
     null
   );
+  const [hasAccessToken, setHasAccessToken] = useState<boolean>(true);
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -236,6 +237,16 @@ function InboxPageInner() {
         .maybeSingle();
 
       setWhatsappConnected(data?.status === "connected");
+
+      try {
+        const res = await fetch("/api/whatsapp/config", { method: "GET" });
+        if (res.ok) {
+          const cfg = await res.json();
+          setHasAccessToken(cfg.has_access_token !== false);
+        }
+      } catch {
+        // Keep default true on transient network failure so we don't lock out valid setups.
+      }
     };
 
     checkConnection();
@@ -651,6 +662,7 @@ function InboxPageInner() {
             onRefresh={handleManualRefresh}
             contactPanelOpen={contactPanelOpen}
             onToggleContactPanel={handleToggleContactPanel}
+            hasAccessToken={hasAccessToken}
           />
         </div>
 

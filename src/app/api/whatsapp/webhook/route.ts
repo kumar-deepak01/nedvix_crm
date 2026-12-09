@@ -15,7 +15,8 @@ import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe'
 import { reopenClosedConversation } from '@/lib/conversations/reopen'
 import { claimFirstInboundMessage } from '@/lib/conversations/first-inbound'
 import {
-  verifyMetaWebhookSignature,
+  parseAppSecrets,
+  verifyMetaWebhookSignatureWithSecrets,
   verifyTokenMatches,
 } from '@/lib/whatsapp/webhook-signature'
 import { readCappedBody } from '@/lib/whatsapp/webhook-body'
@@ -226,6 +227,17 @@ export async function GET(request: Request) {
             }
           })
       }
+      // Best-effort stamp webhook_verified_at on the matched row.
+      void supabaseAdmin()
+        .from('whatsapp_config')
+        .update({ webhook_verified_at: new Date().toISOString() })
+        .eq('id', matchedConfig.id)
+        .then(({ error }: { error: unknown }) => {
+          if (error) {
+            console.warn('[webhook] webhook_verified_at update failed')
+          }
+        })
+
       // Return challenge as plain text
       return new Response(challenge, {
         status: 200,
@@ -257,6 +269,27 @@ export async function GET(request: Request) {
   }
 }
 
+function extractPhoneNumberIdLight(rawBody: string): string | null {
+  try {
+    const parsed = JSON.parse(rawBody) as {
+      entry?: { changes?: { value?: { metadata?: { phone_number_id?: unknown } } }[] }[]
+    }
+    const id = parsed?.entry?.[0]?.changes?.[0]?.value?.metadata?.phone_number_id
+    return typeof id === 'string' && id.trim() ? id.trim() : null
+  } catch {
+    return null
+  }
+}
+
+const TEN_MINUTES_MS = 10 * 60 * 1000
+const ONE_MINUTE_MS = 60 * 1000
+
+function isStaleOrNull(iso: string | null | undefined, windowMs: number): boolean {
+  if (!iso) return true
+  const ms = Date.parse(iso)
+  return !Number.isFinite(ms) || Date.now() - ms >= windowMs
+}
+
 // POST - Receive messages
 export async function POST(request: Request) {
   // Read raw body first so we can HMAC-verify the exact bytes Meta
@@ -267,12 +300,124 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: 'Payload too large' }, { status: 413 })
   }
   const signature = request.headers.get('x-hub-signature-256')
+  const envSecrets = parseAppSecrets(process.env.META_APP_SECRET)
+  const phoneNumberId = extractPhoneNumberIdLight(rawBody)
+  const admin = supabaseAdmin()
 
-  if (!verifyMetaWebhookSignature(rawBody, signature)) {
-    // 401 (not 200) — we want Meta's delivery dashboard to show failures
-    // loudly if a misconfiguration causes signatures to stop matching,
-    // rather than silently eating events.
-    console.warn('[webhook] rejected request with invalid signature')
+  let knownRow: {
+    id: string
+    app_secret: string | null
+    last_signature_failure_at: string | null
+  } | null = null
+
+  if (phoneNumberId) {
+    const { data } = await admin
+      .from('whatsapp_config')
+      .select('id, app_secret, last_signature_failure_at')
+      .eq('phone_number_id', phoneNumberId)
+      .maybeSingle()
+    knownRow = data ?? null
+  }
+
+  let signatureValid = false
+
+  if (knownRow) {
+    const candidates: string[] = []
+    if (knownRow.app_secret) {
+      try {
+        const dec = decrypt(knownRow.app_secret)
+        if (dec) candidates.push(dec)
+      } catch {
+        // Ignore decrypt error on row secret
+      }
+    }
+    candidates.push(...envSecrets)
+    signatureValid = verifyMetaWebhookSignatureWithSecrets(
+      rawBody,
+      signature,
+      candidates,
+    ).valid
+
+    if (!signatureValid) {
+      if (isStaleOrNull(knownRow.last_signature_failure_at, TEN_MINUTES_MS)) {
+        try {
+          await admin
+            .from('whatsapp_config')
+            .update({ last_signature_failure_at: new Date().toISOString() })
+            .eq('id', knownRow.id)
+        } catch {
+          // best-effort
+        }
+      }
+      console.warn('[webhook] rejected request with invalid signature')
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
+    }
+  } else {
+    const unclaimedRows: { id: string; secret: string }[] = []
+    if (phoneNumberId) {
+      const { data: rows } = await admin
+        .from('whatsapp_config')
+        .select('id, app_secret')
+        .eq('connection_mode', 'own_app')
+        .is('phone_number_id', null)
+        .not('app_secret', 'is', null)
+        .limit(200)
+
+      for (const r of rows ?? []) {
+        if (!r.app_secret) continue
+        try {
+          const dec = decrypt(r.app_secret)
+          if (dec) unclaimedRows.push({ id: r.id, secret: dec })
+        } catch {
+          // Ignore decrypt failures
+        }
+      }
+    }
+
+    const allSecrets = [
+      ...envSecrets,
+      ...unclaimedRows.map((u) => u.secret),
+    ]
+    const result = verifyMetaWebhookSignatureWithSecrets(rawBody, signature, allSecrets)
+    if (!result.valid) {
+      console.warn('[webhook] rejected request with invalid signature')
+      return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
+    }
+
+    const matchedEnv = result.matchedIndices.some((i) => i < envSecrets.length)
+    const matchedUnclaimed = result.matchedIndices
+      .filter((i) => i >= envSecrets.length)
+      .map((i) => unclaimedRows[i - envSecrets.length])
+
+    if (!matchedEnv) {
+      if (matchedUnclaimed.length > 1) {
+        console.warn('[webhook] ambiguous signature matched multiple unclaimed own_app rows; rejecting')
+        return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
+      }
+      if (matchedUnclaimed.length === 1 && phoneNumberId) {
+        const claimId = matchedUnclaimed[0].id
+        const { data: claimed, error: claimErr } = await admin
+          .from('whatsapp_config')
+          .update({
+            phone_number_id: phoneNumberId,
+            status: 'connected',
+            updated_at: new Date().toISOString(),
+          })
+          .eq('id', claimId)
+          .is('phone_number_id', null)
+          .select('id')
+          .maybeSingle()
+
+        if (claimErr || !claimed) {
+          console.warn('[webhook] failed to atomically claim phone_number_id for own_app row')
+          return NextResponse.json({ error: 'Conflict claiming phone number' }, { status: 409 })
+        }
+      }
+    }
+    signatureValid = true
+  }
+
+  if (!signatureValid) {
     return NextResponse.json({ error: 'Invalid signature' }, { status: 401 })
   }
 
@@ -445,7 +590,20 @@ async function processWebhook(body: { entry?: WhatsAppWebhookEntry[] }) {
 
       const config = configRows[0]
 
-      const decryptedAccessToken = decrypt(config.access_token)
+      if (isStaleOrNull(config.last_inbound_at, ONE_MINUTE_MS)) {
+        try {
+          await supabaseAdmin()
+            .from('whatsapp_config')
+            .update({ last_inbound_at: new Date().toISOString() })
+            .eq('id', config.id)
+        } catch {
+          // best-effort
+        }
+      }
+
+      const decryptedAccessToken = config.access_token
+        ? decrypt(config.access_token)
+        : null
 
       for (let i = 0; i < value.messages.length; i++) {
         const message = value.messages[i]
@@ -649,7 +807,7 @@ async function processMessage(
   // (contacts, conversations). Always the admin who saved the
   // WhatsApp config; the choice is arbitrary post-017 but stable.
   configOwnerUserId: string,
-  accessToken: string,
+  accessToken: string | null,
   // Per-account opt-out for the inbound-media mirror (migration 039).
   // See parseMessageContent for what it turns off.
   mirrorMedia: boolean
@@ -1021,7 +1179,7 @@ async function processMessage(
 
 async function parseMessageContent(
   message: WhatsAppMessage,
-  accessToken: string,
+  accessToken: string | null,
   // Tenancy + opt-out for the media mirror. Null disables mirroring
   // entirely, which is what the account-level toggle does.
   mirror: { accountId: string } | null
@@ -1069,6 +1227,9 @@ async function parseMessageContent(
     mediaId: string,
     fileName?: string | null
   ): Promise<string | null> => {
+    if (!accessToken) {
+      return null
+    }
     try {
       const info = await getMediaUrl({ mediaId, accessToken })
 
