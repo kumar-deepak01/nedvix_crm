@@ -10,7 +10,8 @@ import {
 import { applyInboxFilter, type InboxFilter } from "@/lib/inbox/inbox-filters";
 import { cn } from "@/lib/utils";
 import type { Conversation, ConversationStatus, Tag } from "@/types";
-import { Search, ChevronDown, X } from "lucide-react";
+import { Search, ChevronDown, X, Lock } from "lucide-react";
+import { useAuth } from "@/hooks/use-auth";
 import { formatDistanceToNow } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
@@ -25,11 +26,19 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { AssignedAgentBadge } from "./assigned-agent-badge";
 
+export interface LockedConversation {
+  id: string;
+  assigned_agent_id: string | null;
+  last_message_at: string | null;
+  status: string;
+}
+
 interface ConversationListProps {
   activeConversationId: string | null;
   onSelect: (conversation: Conversation) => void;
   conversations: Conversation[];
   onConversationsLoaded: (conversations: Conversation[]) => void;
+  onLockedConversationsLoaded?: (locked: LockedConversation[]) => void;
   /**
    * Increment to force the fetch effect below to refire. The parent
    * bumps this on realtime reconnect / tab visibility → visible so the
@@ -52,10 +61,12 @@ export function ConversationList({
   onSelect,
   conversations,
   onConversationsLoaded,
+  onLockedConversationsLoaded,
   resyncToken = 0,
   initialFilter = "all",
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
+  const { accountRole } = useAuth();
   
   const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => [
     { label: t("filterAll"), value: "all" },
@@ -84,6 +95,12 @@ export function ConversationList({
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
+  const [lockedConversations, setLockedConversations] = useState<LockedConversation[]>([]);
+
+  const onLockedLoadedRef = useRef(onLockedConversationsLoaded);
+  useEffect(() => {
+    onLockedLoadedRef.current = onLockedConversationsLoaded;
+  });
 
   // Keep the latest callback in a ref so the fetch effect below can
   // have a stable, empty-dep identity. Previously the fetch useCallback
@@ -107,15 +124,24 @@ export function ConversationList({
     let cancelled = false;
 
     (async () => {
-      const [{ data, error }, { data: profileRows }] = await Promise.all([
+      const [{ data, error }, { data: profileRows }, lockedRes] = await Promise.all([
         supabase
           .from("conversations")
           .select(CONVERSATION_SELECT)
           .order("last_message_at", { ascending: false }),
         supabase.from("profiles").select("user_id, full_name"),
+        accountRole === "agent"
+          ? supabase.rpc("list_locked_conversations")
+          : Promise.resolve({ data: [] as LockedConversation[], error: null }),
       ]);
 
       if (cancelled) return;
+
+      const lockedRows = Array.isArray(lockedRes?.data)
+        ? (lockedRes.data as LockedConversation[])
+        : [];
+      setLockedConversations(lockedRows);
+      onLockedLoadedRef.current?.(lockedRows);
 
       if (profileRows) {
         const map: Record<string, string> = {};
@@ -147,7 +173,7 @@ export function ConversationList({
     // `resyncToken` is included so the parent can force a refetch when
     // the realtime channel reconnects or the tab regains focus — catches
     // up on any events sent while the WS was disconnected or throttled.
-  }, [resyncToken]);
+  }, [resyncToken, accountRole]);
 
   // Tag definitions for the filter picker — loaded once so labels/colours
   // stay stable regardless of which conversations happen to be loaded.
@@ -418,26 +444,84 @@ export function ConversationList({
           <div className="flex items-center justify-center py-12">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
           </div>
-        ) : filtered.length === 0 ? (
-          <div className="px-4 py-12 text-center">
-            <p className="text-sm text-muted-foreground">{t("noConversations")}</p>
-          </div>
-        ) : (
-          <div className="flex flex-col">
-            {filtered.map((conv) => (
-              <ConversationItem
-                key={conv.id}
-                conversation={conv}
-                isActive={conv.id === activeConversationId}
-                onSelect={handleSelect}
-                assignedAgentName={
-                  conv.assigned_agent_id ? agentNames[conv.assigned_agent_id] : undefined
+        ) : (() => {
+          const showLocked =
+            accountRole === "agent" &&
+            !search.trim() &&
+            !hasContactFilters &&
+            (filter === "all" ||
+              filter === "unassigned" ||
+              filter === "open" ||
+              filter === "pending" ||
+              filter === "closed");
+
+          const visibleLocked = showLocked
+            ? lockedConversations.filter((l) => {
+                if (filter === "unassigned") return l.assigned_agent_id === null;
+                if (filter === "open" || filter === "pending" || filter === "closed") {
+                  return l.status === filter;
                 }
-                t={t}
-              />
-            ))}
-          </div>
-        )}
+                return true;
+              })
+            : [];
+
+          type MergedItem =
+            | { kind: "open"; sortAt: number; conv: Conversation }
+            | { kind: "locked"; sortAt: number; locked: LockedConversation };
+
+          const merged: MergedItem[] = [
+            ...filtered.map((conv) => ({
+              kind: "open" as const,
+              sortAt: conv.last_message_at ? new Date(conv.last_message_at).getTime() : 0,
+              conv,
+            })),
+            ...visibleLocked.map((locked) => ({
+              kind: "locked" as const,
+              sortAt: locked.last_message_at ? new Date(locked.last_message_at).getTime() : 0,
+              locked,
+            })),
+          ].sort((a, b) => b.sortAt - a.sortAt);
+
+          if (merged.length === 0) {
+            return (
+              <div className="px-4 py-12 text-center">
+                <p className="text-sm text-muted-foreground">{t("noConversations")}</p>
+              </div>
+            );
+          }
+
+          return (
+            <div className="flex flex-col">
+              {merged.map((item) =>
+                item.kind === "open" ? (
+                  <ConversationItem
+                    key={item.conv.id}
+                    conversation={item.conv}
+                    isActive={item.conv.id === activeConversationId}
+                    onSelect={handleSelect}
+                    assignedAgentName={
+                      item.conv.assigned_agent_id
+                        ? agentNames[item.conv.assigned_agent_id]
+                        : undefined
+                    }
+                    t={t}
+                  />
+                ) : (
+                  <LockedConversationItem
+                    key={item.locked.id}
+                    locked={item.locked}
+                    assignedAgentName={
+                      item.locked.assigned_agent_id
+                        ? agentNames[item.locked.assigned_agent_id]
+                        : undefined
+                    }
+                    t={t}
+                  />
+                ),
+              )}
+            </div>
+          );
+        })()}
       </ScrollArea>
     </div>
   );
@@ -527,5 +611,39 @@ function ConversationItem({
         </div>
       </div>
     </button>
+  );
+}
+
+function LockedConversationItem({
+  locked,
+  assignedAgentName,
+  t,
+}: {
+  locked: LockedConversation;
+  assignedAgentName?: string;
+  t: ReturnType<typeof useTranslations>;
+}) {
+  return (
+    <div
+      aria-disabled="true"
+      className="flex w-full cursor-not-allowed items-center gap-3 px-3 py-3 text-left opacity-65 select-none"
+    >
+      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+        <Lock className="h-4 w-4" />
+      </div>
+      <div className="min-w-0 flex-1">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-sm font-medium text-muted-foreground">
+            {t("locked")}
+          </span>
+          <AssignedAgentBadge name={assignedAgentName} />
+        </div>
+        <p className="mt-0.5 truncate text-xs text-muted-foreground">
+          {assignedAgentName
+            ? t("assignedTo", { name: assignedAgentName })
+            : t("unassigned")}
+        </p>
+      </div>
+    </div>
   );
 }

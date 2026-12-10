@@ -341,4 +341,32 @@ describe('POST /api/whatsapp/send — role enforcement', () => {
     expect(res.status).toBe(200)
     expect(sendTemplateMessage).toHaveBeenCalledTimes(1)
   })
+
+  it('refuses an agent sending to a locked conversation_id with 403 CONVERSATION_LOCKED', async () => {
+    callerRole = 'agent'
+    existingConversation = {
+      id: 'conv-locked',
+      account_id: 'acct-1',
+      contact_id: 'contact-1',
+      assigned_agent_id: 'other-agent',
+      contact: CONTACT,
+    }
+
+    const res = await POST(
+      new Request('http://localhost/api/whatsapp/send', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          conversation_id: 'conv-locked',
+          message_type: 'text',
+          content_text: 'Hi',
+        }),
+      }),
+    )
+
+    expect(res.status).toBe(403)
+    const json = await res.json()
+    expect(json.code).toBe('CONVERSATION_LOCKED')
+    expect(sendTemplateMessage).not.toHaveBeenCalled()
+  })
 })

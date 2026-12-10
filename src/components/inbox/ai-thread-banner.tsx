@@ -45,7 +45,7 @@ export function AiThreadBanner({
   onChange,
 }: AiThreadBannerProps) {
   const t = useTranslations("Inbox.aiBanner");
-  const { accountId } = useAuth();
+  const { accountId, canManageMembers } = useAuth();
   const [autoReplyOn, setAutoReplyOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   // Optimistic local mirror of the pause flag so the banner flips
@@ -71,7 +71,7 @@ export function AiThreadBanner({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           // "Take over" also assigns the thread to the acting agent.
-          body: JSON.stringify({ paused, assign_to_me: paused }),
+          body: JSON.stringify({ paused, assign_to_me: paused && canManageMembers }),
         });
         if (!res.ok) {
           const j = await res.json().catch(() => ({}));
@@ -81,14 +81,13 @@ export function AiThreadBanner({
         setPaused(paused);
         onChange?.({
           ai_autoreply_disabled: paused,
-          // Take over assigns to the acting agent; resume releases only
-          // the caller's own assignment. The realtime UPDATE reconciles
-          // the exact value either way.
-          ...(paused
-            ? currentUserId
-              ? { assigned_agent_id: currentUserId }
-              : {}
-            : { assigned_agent_id: null }),
+          ...(canManageMembers
+            ? paused
+              ? currentUserId
+                ? { assigned_agent_id: currentUserId }
+                : {}
+              : { assigned_agent_id: null }
+            : {}),
         });
         toast.success(paused ? t("tookOver") : t("resumed"));
       } catch {

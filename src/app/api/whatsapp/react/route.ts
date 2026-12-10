@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
+import { checkConversationAccess } from '@/lib/auth/conversation-access';
 import { sendReactionMessage } from '@/lib/whatsapp/meta-api';
 import {
   requireWorkspaceWhatsAppToken,
@@ -34,7 +35,7 @@ export async function POST(request: Request) {
     // reaction to Meta before mirroring it locally — so, as on /send, a
     // missing role check let a read-only viewer put a visible reaction on
     // the customer's message even though RLS blocked the local mirror.
-    const { supabase, accountId, userId } = await requireRole('agent');
+    const { supabase, accountId, userId, role } = await requireRole('agent');
 
     const limit = checkRateLimit(`react:${userId}`, RATE_LIMITS.react);
     if (!limit.success) {
@@ -71,6 +72,17 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: t('react.notSent') },
         { status: 400 },
+      );
+    }
+
+    const access = await checkConversationAccess(
+      { supabase, accountId, userId, role },
+      targetMessage.conversation_id,
+    );
+    if (!access.ok) {
+      return NextResponse.json(
+        { error: access.error, ...(access.code ? { code: access.code } : {}) },
+        { status: access.status },
       );
     }
 

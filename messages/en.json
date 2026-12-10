@@ -330,9 +330,16 @@
   },
   "Inbox": {
     "page": {
-      "whatsappNotConnected": "WhatsApp® is not connected. Go to Settings to connect your account."
+      "whatsappNotConnected": "WhatsApp® is not connected. Go to Settings to connect your account.",
+      "lockedTitle": "Conversation locked",
+      "lockedAssignedTo": "This conversation is assigned to {name}.",
+      "lockedUnassigned": "This conversation is currently unassigned and locked for your role.",
+      "backToList": "Back to conversations"
     },
     "conversationList": {
+      "locked": "Locked",
+      "assignedTo": "Assigned to {name}",
+      "unassigned": "Unassigned",
       "searchPlaceholder": "Search conversations...",
       "filterAll": "All",
       "filterUnread": "Unread",

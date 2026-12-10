@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense, useState, useCallback, useEffect, useRef } from "react";
+import { Suspense, useState, useCallback, useEffect, useMemo, useRef } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
@@ -10,12 +10,12 @@ import {
 } from "@/lib/inbox/conversations";
 import type { Conversation, Message, Contact, ConversationStatus } from "@/types";
 import { useRealtime } from "@/hooks/use-realtime";
-import { ConversationList } from "@/components/inbox/conversation-list";
+import { ConversationList, type LockedConversation } from "@/components/inbox/conversation-list";
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
 import { MessageThread } from "@/components/inbox/message-thread";
 import { ContactSidebar } from "@/components/inbox/contact-sidebar";
 import { toast } from "sonner";
-import { WifiOff } from "lucide-react";
+import { WifiOff, Lock, ArrowLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
   applyMessageUpdate,
@@ -65,6 +65,7 @@ function InboxPageInner() {
   );
   const [hasAccessToken, setHasAccessToken] = useState<boolean>(true);
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
+  const [lockedConversations, setLockedConversations] = useState<LockedConversation[]>([]);
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -608,7 +609,14 @@ function InboxPageInner() {
   // conversation slides the thread in; the thread's back button pops
   // it back to the list. On lg+ both panes render side-by-side as
   // before, unchanged.
-  const hasActiveConv = !!activeConversation;
+  const lockedMatch = useMemo(
+    () =>
+      deepLinkConvId && !activeConversation
+        ? lockedConversations.find((l) => l.id === deepLinkConvId) ?? null
+        : null,
+    [deepLinkConvId, activeConversation, lockedConversations],
+  );
+  const hasActiveConv = !!activeConversation || !!lockedMatch;
 
   return (
     <div className="-m-4 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden sm:-m-6">
@@ -638,6 +646,7 @@ function InboxPageInner() {
             onSelect={handleSelectConversation}
             conversations={conversations}
             onConversationsLoaded={handleConversationsLoaded}
+            onLockedConversationsLoaded={setLockedConversations}
             resyncToken={resyncToken}
             initialFilter={parseInboxFilter(searchParams.get("filter"))}
           />
@@ -659,23 +668,47 @@ function InboxPageInner() {
             hasActiveConv ? "flex" : "hidden lg:flex",
           )}
         >
-          <MessageThread
-            conversation={activeConversation}
-            contact={activeContact}
-            messages={messages}
-            onMessagesLoaded={handleMessagesLoaded}
-            onOlderMessagesLoaded={handleOlderMessagesLoaded}
-            onNewMessage={handleNewMessage}
-            onUpdateMessage={handleUpdateMessage}
-            onStatusChange={handleStatusChange}
-            onAssignChange={handleAssignChange}
-            onBack={handleCloseConversation}
-            resyncToken={resyncToken}
-            onRefresh={handleManualRefresh}
-            contactPanelOpen={contactPanelOpen}
-            onToggleContactPanel={handleToggleContactPanel}
-            hasAccessToken={hasAccessToken}
-          />
+          {lockedMatch ? (
+            <div className="flex flex-1 flex-col items-center justify-center bg-background p-6 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
+                <Lock className="h-6 w-6" />
+              </div>
+              <h2 className="mt-3 text-base font-semibold text-foreground">
+                {t("lockedTitle")}
+              </h2>
+              <p className="mt-1 max-w-sm text-sm text-muted-foreground">
+                {lockedMatch.assigned_agent_id && agentNames[lockedMatch.assigned_agent_id]
+                  ? t("lockedAssignedTo", { name: agentNames[lockedMatch.assigned_agent_id] })
+                  : t("lockedUnassigned")}
+              </p>
+              <button
+                type="button"
+                onClick={handleCloseConversation}
+                className="mt-4 inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium text-foreground hover:bg-muted lg:hidden"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                {t("backToList")}
+              </button>
+            </div>
+          ) : (
+            <MessageThread
+              conversation={activeConversation}
+              contact={activeContact}
+              messages={messages}
+              onMessagesLoaded={handleMessagesLoaded}
+              onOlderMessagesLoaded={handleOlderMessagesLoaded}
+              onNewMessage={handleNewMessage}
+              onUpdateMessage={handleUpdateMessage}
+              onStatusChange={handleStatusChange}
+              onAssignChange={handleAssignChange}
+              onBack={handleCloseConversation}
+              resyncToken={resyncToken}
+              onRefresh={handleManualRefresh}
+              contactPanelOpen={contactPanelOpen}
+              onToggleContactPanel={handleToggleContactPanel}
+              hasAccessToken={hasAccessToken}
+            />
+          )}
         </div>
 
         {/* Right panel: Contact sidebar — desktop only, and only when the

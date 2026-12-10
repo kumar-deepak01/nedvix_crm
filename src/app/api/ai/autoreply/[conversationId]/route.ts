@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { canManageMembers } from '@/lib/auth/roles'
+import { checkConversationAccess } from '@/lib/auth/conversation-access'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { getT } from '@/lib/i18n/translate'
 
@@ -29,7 +31,7 @@ type Params = { params: Promise<{ conversationId: string }> }
  */
 export async function POST(request: Request, { params }: Params) {
   try {
-    const { supabase, accountId, userId } = await requireRole('agent')
+    const { supabase, accountId, userId, role } = await requireRole('agent')
 
     // Reuse the send bucket: this is a cheap per-user inbox action and
     // toggling it in a tight loop has no legitimate use.
@@ -46,6 +48,26 @@ export async function POST(request: Request, { params }: Params) {
     }
     const paused = body.paused as boolean
     const assignToMe = body.assign_to_me === true
+
+    const access = await checkConversationAccess(
+      { supabase, accountId, userId, role },
+      conversationId,
+    )
+    if (!access.ok) {
+      return NextResponse.json(
+        { error: access.error, ...(access.code ? { code: access.code } : {}) },
+        { status: access.status },
+      )
+    }
+
+    // Only owner/admin may set or clear assigned_agent_id from a user session.
+    const isAdmin = canManageMembers(role)
+    if (assignToMe && !isAdmin && access.assignedAgentId !== userId) {
+      return NextResponse.json(
+        { error: 'Only owner or admin can assign conversations' },
+        { status: 403 },
+      )
+    }
 
     // Confirm the conversation is in the caller's account before writing.
     const { data: conv, error: convErr } = await supabase
@@ -68,16 +90,12 @@ export async function POST(request: Request, { params }: Params) {
     const update: Record<string, unknown> = { ai_autoreply_disabled: paused }
 
     if (paused) {
-      if (assignToMe) update.assigned_agent_id = userId
+      if (assignToMe && isAdmin) update.assigned_agent_id = userId
     } else {
-      // Resuming hands the thread *back to the bot*. Clear the pause and
-      // the handoff note, and — crucially — release ANY assignment, not
-      // just the caller's own: the auto-reply eligibility gate stands
-      // down whenever a human is assigned, so leaving a stale assignee
-      // (e.g. the agent a prior handoff routed to) would silently keep
-      // the bot muted and make "Resume AI" a no-op. This is the explicit
-      // choice to let the bot own the thread again.
-      update.assigned_agent_id = null
+      // Only owner/admin can release assigned_agent_id when handing back to AI.
+      if (isAdmin) {
+        update.assigned_agent_id = null
+      }
       // Give the bot a fresh reply budget on this thread. This is a
       // deliberate, manual, rate-limited action (not automatable), so it
       // can't be used to bypass the per-conversation cap at scale — it's

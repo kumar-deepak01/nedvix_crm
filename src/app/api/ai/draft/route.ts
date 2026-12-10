@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { checkConversationAccess } from '@/lib/auth/conversation-access'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { loadAiConfig } from '@/lib/ai/config'
 import { buildConversationContext } from '@/lib/ai/context'
@@ -25,7 +26,7 @@ const t = getT('Api')
  */
 export async function POST(request: Request) {
   try {
-    const { supabase, accountId, userId } = await requireRole('agent')
+    const { supabase, accountId, userId, role } = await requireRole('agent')
 
     const userLimit = checkRateLimit(`ai-draft:${userId}`, RATE_LIMITS.aiDraft)
     if (!userLimit.success) return rateLimitResponse(userLimit)
@@ -43,6 +44,17 @@ export async function POST(request: Request) {
       return NextResponse.json(
         { error: t('ai.conversationIdRequired') },
         { status: 400 },
+      )
+    }
+
+    const access = await checkConversationAccess(
+      { supabase, accountId, userId, role },
+      conversationId,
+    )
+    if (!access.ok) {
+      return NextResponse.json(
+        { error: access.error, ...(access.code ? { code: access.code } : {}) },
+        { status: access.status },
       )
     }
 
