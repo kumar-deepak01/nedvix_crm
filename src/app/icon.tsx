@@ -1,8 +1,8 @@
 import { ImageResponse } from "next/og";
 
-// Replaces the default Next.js favicon with the brand mark — Hostinger
-// violet rounded square + white chat-square glyph — matching the
-// sidebar logo in `src/components/layout/sidebar.tsx`. Next.js renders
+// Replaces the default Next.js favicon with the Nedvix Ventures brand mark
+// (orange V + white N monogram on dark rounded square) — matching the
+// sidebar and auth logo in `src/components/brand-logo.tsx`. Next.js renders
 // this at build time and auto-injects <link rel="icon"> into <head>.
 //
 // This route takes precedence over src/app/favicon.ico, which is the
@@ -22,21 +22,26 @@ export default function Icon() {
           display: "flex",
           alignItems: "center",
           justifyContent: "center",
-          background: "#7c3aed", // primary (Hostinger-aligned purple)
-          borderRadius: 6,
+          background: "#111111",
+          borderRadius: 7,
         }}
       >
         <svg
-          width="20"
-          height="20"
-          viewBox="0 0 24 24"
+          width="24"
+          height="24"
+          viewBox="0 0 32 32"
           fill="none"
-          stroke="#ffffff"
-          strokeWidth="2.5"
-          strokeLinecap="round"
-          strokeLinejoin="round"
         >
-          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          {/* Orange V */}
+          <path
+            d="M11 4L17 14L23 6H27L17 26L8 10L11 4Z"
+            fill="#ff6a13"
+          />
+          {/* White N */}
+          <path
+            d="M6 22V8H9.5L16.5 17.5V8H20V22H16.5L9.5 12.5V22H6Z"
+            fill="#ffffff"
+          />
         </svg>
       </div>
     ),
