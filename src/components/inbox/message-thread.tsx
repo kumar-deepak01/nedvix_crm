@@ -52,6 +52,7 @@ import { deleteAccountMedia } from "@/lib/storage/upload-media";
 import { TemplatePicker } from "./template-picker";
 import { AiThreadBanner } from "./ai-thread-banner";
 import { buildReplyPreview } from "./reply-quote";
+import { AssignedAgentBadge } from "./assigned-agent-badge";
 import {
   renderTemplateBody,
   templateHeaderMediaUrl,
@@ -1033,7 +1034,10 @@ export function MessageThread({
             {displayName.charAt(0).toUpperCase()}
           </div>
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-semibold text-foreground">{displayName}</h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="truncate text-sm font-semibold text-foreground">{displayName}</h2>
+              <AssignedAgentBadge name={currentAssignee?.full_name} />
+            </div>
             <p className="truncate text-xs text-muted-foreground">
               {contactHandle(contact)}
             </p>

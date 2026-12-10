@@ -62,6 +62,7 @@ import {
   contactSearchPattern,
 } from '@/lib/contacts/search-filter';
 import { pageAfterRangeError, pageAfterShrink } from '@/lib/contacts/page-bounds';
+import { AssignedAgentBadge } from '@/components/inbox/assigned-agent-badge';
 
 const PAGE_SIZE = 25;
 
@@ -82,6 +83,7 @@ export default function ContactsPage() {
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
+  const [assignedAgentByContact, setAssignedAgentByContact] = useState<Record<string, string>>({});
   // Tag filter — contacts shown must have ANY of these tags (OR).
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
 
@@ -204,13 +206,33 @@ export default function ContactsPage() {
       return;
     }
 
-    // Fetch tags for these contacts
+    // Fetch tags + assigned agent (batched, zero N+1) for these contacts
     const contactIds = contactRows.map((c) => c.id);
-    const { data: contactTags } = await supabase
-      .from('contact_tags')
-      .select('contact_id, tag_id')
-      .in('contact_id', contactIds);
+    const [{ data: contactTags }, { data: convRows }, { data: profileRows }] = await Promise.all([
+      supabase
+        .from('contact_tags')
+        .select('contact_id, tag_id')
+        .in('contact_id', contactIds),
+      supabase
+        .from('conversations')
+        .select('contact_id, assigned_agent_id')
+        .in('contact_id', contactIds)
+        .not('assigned_agent_id', 'is', null),
+      supabase.from('profiles').select('user_id, full_name'),
+    ]);
     if (seq !== fetchSeq.current) return; // superseded by a newer fetch
+
+    const nameByUser: Record<string, string> = {};
+    for (const p of (profileRows ?? []) as { user_id: string; full_name: string | null }[]) {
+      if (p.user_id && p.full_name) nameByUser[p.user_id] = p.full_name;
+    }
+    const agentByContact: Record<string, string> = {};
+    for (const cv of (convRows ?? []) as { contact_id: string; assigned_agent_id: string | null }[]) {
+      if (cv.contact_id && cv.assigned_agent_id && nameByUser[cv.assigned_agent_id]) {
+        agentByContact[cv.contact_id] = nameByUser[cv.assigned_agent_id];
+      }
+    }
+    setAssignedAgentByContact(agentByContact);
 
     const tagsByContact: Record<string, string[]> = {};
     contactTags?.forEach((ct) => {
@@ -621,7 +643,12 @@ export default function ContactsPage() {
                     />
                   </TableCell>
                   <TableCell className="text-foreground font-medium">
-                    {contact.name || <span className="text-muted-foreground italic">{t('unnamed')}</span>}
+                    <div className="flex items-center gap-1.5">
+                      <span>
+                        {contact.name || <span className="text-muted-foreground italic">{t('unnamed')}</span>}
+                      </span>
+                      <AssignedAgentBadge name={assignedAgentByContact[contact.id]} />
+                    </div>
                   </TableCell>
                   <TableCell className="text-muted-foreground font-mono text-xs">
                     {contact.phone}

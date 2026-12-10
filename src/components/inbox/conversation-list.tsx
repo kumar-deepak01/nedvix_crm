@@ -23,6 +23,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { AssignedAgentBadge } from "./assigned-agent-badge";
 
 interface ConversationListProps {
   activeConversationId: string | null;
@@ -82,6 +83,7 @@ export function ConversationList({
   const [tags, setTags] = useState<Tag[]>([]);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
+  const [agentNames, setAgentNames] = useState<Record<string, string>>({});
 
   // Keep the latest callback in a ref so the fetch effect below can
   // have a stable, empty-dep identity. Previously the fetch useCallback
@@ -105,12 +107,23 @@ export function ConversationList({
     let cancelled = false;
 
     (async () => {
-      const { data, error } = await supabase
-        .from("conversations")
-        .select(CONVERSATION_SELECT)
-        .order("last_message_at", { ascending: false });
+      const [{ data, error }, { data: profileRows }] = await Promise.all([
+        supabase
+          .from("conversations")
+          .select(CONVERSATION_SELECT)
+          .order("last_message_at", { ascending: false }),
+        supabase.from("profiles").select("user_id, full_name"),
+      ]);
 
       if (cancelled) return;
+
+      if (profileRows) {
+        const map: Record<string, string> = {};
+        for (const p of profileRows as { user_id: string; full_name: string | null }[]) {
+          if (p.user_id && p.full_name) map[p.user_id] = p.full_name;
+        }
+        setAgentNames(map);
+      }
 
       if (error) {
         // Supabase errors have non-enumerable properties — log fields explicitly
@@ -417,6 +430,9 @@ export function ConversationList({
                 conversation={conv}
                 isActive={conv.id === activeConversationId}
                 onSelect={handleSelect}
+                assignedAgentName={
+                  conv.assigned_agent_id ? agentNames[conv.assigned_agent_id] : undefined
+                }
                 t={t}
               />
             ))}
@@ -431,6 +447,7 @@ interface ConversationItemProps {
   conversation: Conversation;
   isActive: boolean;
   onSelect: (conversation: Conversation) => void;
+  assignedAgentName?: string;
   t: ReturnType<typeof useTranslations>;
 }
 
@@ -438,6 +455,7 @@ function ConversationItem({
   conversation,
   isActive,
   onSelect,
+  assignedAgentName,
   t,
 }: ConversationItemProps) {
   const dateLocale = getDateLocale(useLocale());
@@ -480,9 +498,12 @@ function ConversationItem({
       {/* Content */}
       <div className="min-w-0 flex-1">
         <div className="flex items-center justify-between gap-2">
-          <span className="truncate text-sm font-medium text-foreground">
-            {displayName}
-          </span>
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate text-sm font-medium text-foreground">
+              {displayName}
+            </span>
+            <AssignedAgentBadge name={assignedAgentName} />
+          </div>
           <span className="shrink-0 text-[10px] text-muted-foreground">{timeAgo}</span>
         </div>
         <div className="mt-0.5 flex items-center justify-between gap-2">

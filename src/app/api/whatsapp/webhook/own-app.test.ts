@@ -5,12 +5,18 @@ const h = vi.hoisted(() => ({
   afterCallbacks: [] as (() => Promise<void> | void)[],
   getMediaUrl: vi.fn(),
   downloadMedia: vi.fn(),
+  maybeAutoAssignConversation: vi.fn(async () => ({ assignedAgentId: null, skipped: true })),
   state: {
     whatsappConfigs: [] as Array<Record<string, unknown>>,
     configUpdates: [] as Array<{ patch: Record<string, unknown>; eqs: Record<string, unknown> }>,
     messageUpserts: [] as Array<Record<string, unknown>>,
+    messageUpsertResult: [{ id: 'msg-1' }] as Array<{ id: string }>,
     contactInserts: [] as Array<Record<string, unknown>>,
   },
+}))
+
+vi.mock('@/lib/whatsapp/auto-assign', () => ({
+  maybeAutoAssignConversation: h.maybeAutoAssignConversation,
 }))
 
 vi.mock('next/server', async () => {
@@ -130,7 +136,7 @@ vi.mock('@supabase/supabase-js', () => ({
       b.upsert = vi.fn((row: Record<string, unknown>) => {
         if (table === 'messages') h.state.messageUpserts.push(row)
         return {
-          select: vi.fn(async () => ({ data: [{ id: 'msg-1' }], error: null })),
+          select: vi.fn(async () => ({ data: h.state.messageUpsertResult, error: null })),
         }
       })
       b.maybeSingle = vi.fn(async () => {
@@ -217,9 +223,11 @@ describe('WhatsApp webhook own_app mode', () => {
     h.afterCallbacks = []
     h.getMediaUrl.mockReset()
     h.downloadMedia.mockReset()
+    h.maybeAutoAssignConversation.mockClear()
     h.state.whatsappConfigs = []
     h.state.configUpdates = []
     h.state.messageUpserts = []
+    h.state.messageUpsertResult = [{ id: 'msg-1' }]
     h.state.contactInserts = []
     process.env.META_APP_SECRET = 'env-global-secret'
     process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co'
@@ -426,5 +434,76 @@ describe('WhatsApp webhook own_app mode', () => {
     expect(h.downloadMedia).not.toHaveBeenCalled()
     expect(h.state.messageUpserts.length).toBe(1)
     expect(h.state.messageUpserts[0].media_url).toBeNull()
+  })
+
+  it('calls maybeAutoAssignConversation on new receive-only inbound, but skips on duplicate replay and echo/history events', async () => {
+    h.state.whatsappConfigs = [
+      {
+        id: 'cfg-aa',
+        account_id: 'acct-aa',
+        user_id: 'user-1',
+        phone_number_id: '123123123',
+        access_token: null,
+        app_secret: 'enc:aa-secret',
+        connection_mode: 'own_app',
+        mirror_inbound_media: true,
+        last_inbound_at: null,
+      },
+    ]
+
+    // 1. Fresh inbound message -> calls maybeAutoAssignConversation
+    const { rawBody, sig } = signPayload('aa-secret', makeTextPayload('123123123', 'wamid.aa.1'))
+    const res1 = await POST(
+      new Request('http://localhost/api/whatsapp/webhook', {
+        method: 'POST',
+        headers: { 'X-Hub-Signature-256': sig },
+        body: rawBody,
+      }),
+    )
+    expect(res1.status).toBe(200)
+    for (const cb of h.afterCallbacks) await cb()
+    expect(h.maybeAutoAssignConversation).toHaveBeenCalledTimes(1)
+
+    // 2. Duplicate replay (message upsert returns []) -> does NOT call maybeAutoAssignConversation
+    h.afterCallbacks = []
+    h.maybeAutoAssignConversation.mockClear()
+    h.state.messageUpsertResult = []
+    const res2 = await POST(
+      new Request('http://localhost/api/whatsapp/webhook', {
+        method: 'POST',
+        headers: { 'X-Hub-Signature-256': sig },
+        body: rawBody,
+      }),
+    )
+    expect(res2.status).toBe(200)
+    for (const cb of h.afterCallbacks) await cb()
+    expect(h.maybeAutoAssignConversation).not.toHaveBeenCalled()
+
+    // 3. History / smb_message_echoes events -> does NOT call maybeAutoAssignConversation
+    h.afterCallbacks = []
+    h.state.messageUpsertResult = [{ id: 'msg-2' }]
+    const echoHistoryPayload = {
+      object: 'whatsapp_business_account',
+      entry: [
+        {
+          id: 'waba-1',
+          changes: [
+            { field: 'history', value: { metadata: { phone_number_id: '123123123' }, history: [] } },
+            { field: 'smb_message_echoes', value: { metadata: { phone_number_id: '123123123' }, message_echoes: [] } },
+          ],
+        },
+      ],
+    }
+    const signedEcho = signPayload('aa-secret', echoHistoryPayload)
+    const res3 = await POST(
+      new Request('http://localhost/api/whatsapp/webhook', {
+        method: 'POST',
+        headers: { 'X-Hub-Signature-256': signedEcho.sig },
+        body: signedEcho.rawBody,
+      }),
+    )
+    expect(res3.status).toBe(200)
+    for (const cb of h.afterCallbacks) await cb()
+    expect(h.maybeAutoAssignConversation).not.toHaveBeenCalled()
   })
 })

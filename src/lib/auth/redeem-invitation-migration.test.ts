@@ -14,6 +14,7 @@ const tablesWithoutDomainData = new Set([
   "account_invitations",
   "member_presence",
   "pending_message_statuses",
+  "lead_assignment_state",
 ]);
 
 function accountScopedTables(): Set<string> {

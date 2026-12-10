@@ -47,6 +47,7 @@ import {
 } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
+import { Switch } from '@/components/ui/switch';
 import {
   Dialog,
   DialogContent,
@@ -82,6 +83,7 @@ interface Member {
   email: string | null;
   avatar_url: string | null;
   role: AccountRole;
+  accepts_leads?: boolean;
   joined_at: string;
 }
 
@@ -139,14 +141,17 @@ export function MembersTab() {
   const [pendingMemberAction, setPendingMemberAction] = useState<string | null>(
     null,
   );
+  const [autoAssignEnabled, setAutoAssignEnabled] = useState(false);
+  const [savingAutoAssign, setSavingAutoAssign] = useState(false);
 
   const loadEverything = useCallback(async () => {
     try {
-      const [mres, ires] = await Promise.all([
+      const [mres, ires, ares] = await Promise.all([
         fetch('/api/account/members', { cache: 'no-store' }),
         canManageMembers
           ? fetch('/api/account/invitations', { cache: 'no-store' })
           : Promise.resolve(null),
+        fetch('/api/account/auto-assign', { cache: 'no-store' }),
       ]);
 
       if (!mres.ok) {
@@ -156,6 +161,11 @@ export function MembersTab() {
       }
       const mdata = (await mres.json()) as { members: Member[] };
       setMembers(mdata.members);
+
+      if (ares.ok) {
+        const adata = (await ares.json()) as { auto_assign_enabled?: boolean };
+        setAutoAssignEnabled(Boolean(adata.auto_assign_enabled));
+      }
 
       if (ires) {
         if (!ires.ok) {
@@ -254,6 +264,71 @@ export function MembersTab() {
     }
   }
 
+  async function handleAutoAssignToggle(next: boolean) {
+    const prev = autoAssignEnabled;
+    setAutoAssignEnabled(next);
+    setSavingAutoAssign(true);
+    try {
+      const res = await fetch('/api/account/auto-assign', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_assign_enabled: next }),
+      });
+      if (!res.ok) {
+        setAutoAssignEnabled(prev);
+        const payload = await res.json().catch(() => ({}));
+        toast.error(payload.error || t('autoAssignSaveFailed'));
+        return;
+      }
+      toast.success(t('autoAssignSaved'));
+    } catch {
+      setAutoAssignEnabled(prev);
+      toast.error(t('networkError'));
+    } finally {
+      setSavingAutoAssign(false);
+    }
+  }
+
+  async function handleAcceptsLeadsChange(member: Member, next: boolean) {
+    const prev = member.accepts_leads !== false;
+    setPendingMemberAction(member.user_id);
+    setMembers((list) =>
+      list.map((m) =>
+        m.user_id === member.user_id ? { ...m, accepts_leads: next } : m,
+      ),
+    );
+    try {
+      const res = await fetch(
+        `/api/account/members/${member.user_id}/accepts-leads`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accepts_leads: next }),
+        },
+      );
+      if (!res.ok) {
+        setMembers((list) =>
+          list.map((m) =>
+            m.user_id === member.user_id ? { ...m, accepts_leads: prev } : m,
+          ),
+        );
+        const payload = await res.json().catch(() => ({}));
+        toast.error(payload.error || t('acceptsLeadsSaveFailed'));
+        return;
+      }
+      toast.success(t('acceptsLeadsSaved'));
+    } catch {
+      setMembers((list) =>
+        list.map((m) =>
+          m.user_id === member.user_id ? { ...m, accepts_leads: prev } : m,
+        ),
+      );
+      toast.error(t('networkError'));
+    } finally {
+      setPendingMemberAction(null);
+    }
+  }
+
   async function handleRevoke(invite: Invitation) {
     try {
       const res = await fetch(`/api/account/invitations/${invite.id}`, {
@@ -294,6 +369,27 @@ export function MembersTab() {
           </RequireRole>
         }
       />
+
+      <RequireRole min="admin">
+        <Card>
+          <CardContent className="flex items-center justify-between gap-4 py-4">
+            <div className="space-y-0.5">
+              <p className="text-sm font-medium text-foreground">
+                {t('autoAssignTitle')}
+              </p>
+              <p className="text-xs text-muted-foreground">
+                {t('autoAssignHelp')}
+              </p>
+            </div>
+            <Switch
+              checked={autoAssignEnabled}
+              onCheckedChange={handleAutoAssignToggle}
+              disabled={savingAutoAssign}
+              aria-label={t('autoAssignTitle')}
+            />
+          </CardContent>
+        </Card>
+      </RequireRole>
 
       {/* Live presence summary across the roster. Updates without a
           full refresh as heartbeats and the local re-derive tick land. */}
@@ -409,7 +505,26 @@ export function MembersTab() {
                       below the identity block; on desktop it sits
                       inline. Items align to the start on mobile so the
                       role dropdown lines up under the avatar. */}
-                  <div className="flex items-center gap-2 sm:gap-3">
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+                    {/* Per-member lead eligibility switch (owners, admins, agents).
+                        Admin+ can change anyone's; agents can toggle only their own. */}
+                    {member.role !== 'viewer' && (
+                      <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                        <span className="hidden md:inline">
+                          {t('receivesNewLeads')}
+                        </span>
+                        <Switch
+                          checked={member.accepts_leads !== false}
+                          onCheckedChange={(v) =>
+                            handleAcceptsLeadsChange(member, v)
+                          }
+                          disabled={
+                            isBusy || (!canManageMembers && !isSelf)
+                          }
+                          aria-label={t('receivesNewLeads')}
+                        />
+                      </label>
+                    )}
                     {/* Role display / editor. Inline Select is admin+
                         only AND not allowed on the owner row (owner
                         changes go through transfer, which lands later). */}

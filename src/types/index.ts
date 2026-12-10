@@ -74,6 +74,7 @@ export interface AccountMember {
   email: string | null;
   avatar_url: string | null;
   role: AccountRole;
+  accepts_leads?: boolean;
   joined_at: string;
 }
 

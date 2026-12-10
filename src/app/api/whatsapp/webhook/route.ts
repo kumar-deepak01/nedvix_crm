@@ -40,6 +40,7 @@ import {
   handleSmbMessageEchoes,
 } from '@/lib/whatsapp/coexistence/webhook-handlers'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
+import { maybeAutoAssignConversation } from '@/lib/whatsapp/auto-assign'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -1024,6 +1025,18 @@ async function processMessage(
   // so the broadcast's `replied_count` advances (via the aggregate
   // trigger installed in migration 003).
   await flagBroadcastReplyIfAny(accountId, contactRecord.id)
+
+  // Automatic round-robin lead assignment (default OFF per workspace).
+  // Runs before flows/automations/AI so they see any new assignment,
+  // and never throws or blocks message processing.
+  await maybeAutoAssignConversation({
+    admin: supabaseAdmin(),
+    accountId,
+    conversationId: conversation.id,
+    contactId: contactRecord.id,
+    contactLabel: contactRecord.name || identityDisplayName(identity) || 'A contact',
+    currentAssignedAgentId: conversation.assigned_agent_id ?? null,
+  })
 
   // ============================================================
   // Flow runner dispatch.

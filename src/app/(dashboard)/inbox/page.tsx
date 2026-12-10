@@ -64,6 +64,7 @@ function InboxPageInner() {
     null
   );
   const [hasAccessToken, setHasAccessToken] = useState<boolean>(true);
+  const [agentNames, setAgentNames] = useState<Record<string, string>>({});
   /**
    * Bumped whenever we want children (ConversationList, MessageThread)
    * to refetch from the DB — used as a safety net against missed
@@ -237,6 +238,17 @@ function InboxPageInner() {
         .maybeSingle();
 
       setWhatsappConnected(data?.status === "connected");
+
+      const { data: profileRows } = await supabase
+        .from("profiles")
+        .select("user_id, full_name");
+      if (profileRows) {
+        const map: Record<string, string> = {};
+        for (const p of profileRows as { user_id: string; full_name: string | null }[]) {
+          if (p.user_id && p.full_name) map[p.user_id] = p.full_name;
+        }
+        setAgentNames(map);
+      }
 
       try {
         const res = await fetch("/api/whatsapp/config", { method: "GET" });
@@ -672,7 +684,14 @@ function InboxPageInner() {
             toggle — which is itself desktop-only — never affects it. */}
         {contactPanelOpen && panelFits && (
           <div className="hidden lg:block">
-            <ContactSidebar contact={activeContact} />
+            <ContactSidebar
+              contact={activeContact}
+              assignedAgentName={
+                activeConversation?.assigned_agent_id
+                  ? agentNames[activeConversation.assigned_agent_id]
+                  : null
+              }
+            />
           </div>
         )}
       </div>

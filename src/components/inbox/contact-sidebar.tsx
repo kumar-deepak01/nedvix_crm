@@ -35,12 +35,14 @@ import { useLocale, useTranslations } from "next-intl";
 import { getDateLocale } from "@/i18n/date-locale";
 import { contactHandle } from "@/lib/whatsapp/wa-identity";
 import { addContactTag, deleteContactTag } from "@/lib/contacts/tag-api";
+import { AssignedAgentBadge } from "./assigned-agent-badge";
 
 interface ContactSidebarProps {
   contact: Contact | null;
+  assignedAgentName?: string | null;
 }
 
-export function ContactSidebar({ contact }: ContactSidebarProps) {
+export function ContactSidebar({ contact, assignedAgentName }: ContactSidebarProps) {
   const tSidebar = useTranslations("Inbox.sidebar");
   const dateLocale = getDateLocale(useLocale());
   const tThread = useTranslations("Inbox.messageThread");
@@ -192,6 +194,7 @@ export function ContactSidebar({ contact }: ContactSidebarProps) {
             <h3 className="mt-3 text-sm font-semibold text-foreground">
               {displayName}
             </h3>
+            <AssignedAgentBadge name={assignedAgentName} className="mt-1" />
             {contact.company && (
               <p className="text-xs text-muted-foreground">{contact.company}</p>
             )}

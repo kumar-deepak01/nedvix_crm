@@ -1633,6 +1633,13 @@
       "title": "팀원",
       "description": "이 계정에 접근 권한이 있는 사람들입니다. 역할에 따라 각 팀원이 할 수 있는 작업이 결정됩니다.",
       "inviteMember": "멤버 초대",
+      "autoAssignTitle": "Automatically assign new leads (round robin)",
+      "autoAssignHelp": "Distribute unassigned incoming conversations evenly across eligible team members.",
+      "autoAssignSaved": "Auto-assign setting saved",
+      "autoAssignSaveFailed": "Failed to update auto-assign setting",
+      "receivesNewLeads": "Receives new leads",
+      "acceptsLeadsSaved": "Lead preference updated",
+      "acceptsLeadsSaveFailed": "Failed to update lead preference",
       "online": "온라인",
       "away": "자리비움",
       "offline": "오프라인",
@@ -2457,6 +2464,10 @@
   },
   "DashboardShell": {
     "loading": "불러오는 중..."
+  },
+  "AssignmentToast": {
+    "newLeadTitle": "New lead assigned",
+    "open": "Open"
   },
   "UiPrimitives": {
     "close": "닫기"

@@ -1633,6 +1633,13 @@
       "title": "Miembros del equipo",
       "description": "Personas con acceso a esta cuenta. Los roles controlan lo que cada compañero puede hacer.",
       "inviteMember": "Invitar miembro",
+      "autoAssignTitle": "Automatically assign new leads (round robin)",
+      "autoAssignHelp": "Distribute unassigned incoming conversations evenly across eligible team members.",
+      "autoAssignSaved": "Auto-assign setting saved",
+      "autoAssignSaveFailed": "Failed to update auto-assign setting",
+      "receivesNewLeads": "Receives new leads",
+      "acceptsLeadsSaved": "Lead preference updated",
+      "acceptsLeadsSaveFailed": "Failed to update lead preference",
       "online": "en línea",
       "away": "ausente",
       "offline": "desconectado",
@@ -2457,6 +2464,10 @@
   },
   "DashboardShell": {
     "loading": "Cargando..."
+  },
+  "AssignmentToast": {
+    "newLeadTitle": "New lead assigned",
+    "open": "Open"
   },
   "UiPrimitives": {
     "close": "Cerrar"
