@@ -81,6 +81,8 @@ export function FlowEditorShell({ initialFlow, initialNodes }: Props) {
   // breakpoint regardless of `view` — but we keep `view` itself
   // intact so the user's preference comes back when they widen
   // again (e.g. rotating a tablet, resizing a window).
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
   const isMobile = useMatchMedia(MOBILE_BREAKPOINT);
   const effectiveView: View = isMobile ? "list" : view;
 
@@ -95,15 +97,25 @@ export function FlowEditorShell({ initialFlow, initialNodes }: Props) {
 
   return (
     <FlowEditorProvider initialFlow={initialFlow} initialNodes={initialNodes}>
-      <div className="flex h-full min-h-0 flex-col">
-        <EditorHeader />
+      <div
+        className={cn(
+          "flex flex-col",
+          isFullscreen
+            ? "fixed inset-0 z-50 h-dvh w-screen bg-background"
+            : "h-full min-h-0",
+        )}
+      >
+        <EditorHeader
+          isFullscreen={isFullscreen}
+          onToggleFullscreen={() => setIsFullscreen((v) => !v)}
+        />
 
         {/* ---- mode row: view toggle + node-type legend ----
             Omitted entirely on mobile (canvas is unavailable there and
             the legend is lg-only), so there's no empty band above the
             stage on small screens. */}
         {!isMobile && (
-          <div className="flex items-center gap-4 px-6 py-3.5">
+          <div className={cn("flex items-center gap-4 px-6", isFullscreen ? "pb-2.5" : "py-3.5")}>
             <div
               role="group"
               aria-label={t("editorView")}
@@ -140,9 +152,17 @@ export function FlowEditorShell({ initialFlow, initialNodes }: Props) {
         )}
 
         {/* ---- stage: the active view, owning its own overflow ---- */}
-        <div className="relative mx-6 min-h-0 flex-1 overflow-hidden rounded-xl border border-border bg-card-2">
+        <div
+          className={cn(
+            "relative mx-6 min-h-0 flex-1 overflow-hidden rounded-xl border border-border bg-card-2",
+            isFullscreen && "mb-4",
+          )}
+        >
           {effectiveView === "canvas" ? (
-            <FlowCanvas />
+            <FlowCanvas
+              isFullscreen={isFullscreen}
+              onToggleFullscreen={() => setIsFullscreen((v) => !v)}
+            />
           ) : (
             <div className="absolute inset-0 overflow-y-auto">
               <FlowBuilder />
@@ -151,9 +171,11 @@ export function FlowEditorShell({ initialFlow, initialNodes }: Props) {
         </div>
 
         {/* ---- validation / activate-readiness bar ---- */}
-        <div className="px-6 pb-5 pt-3">
-          <ValidationPanel />
-        </div>
+        {!isFullscreen && (
+          <div className="px-6 pb-5 pt-3">
+            <ValidationPanel />
+          </div>
+        )}
       </div>
     </FlowEditorProvider>
   );

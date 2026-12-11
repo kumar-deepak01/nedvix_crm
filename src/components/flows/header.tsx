@@ -29,6 +29,7 @@ import {
   CircleDot,
   History,
   Loader2,
+  Minimize2,
   PauseCircle,
   PlayCircle,
   Save,
@@ -43,9 +44,16 @@ import {
   type BuilderState,
 } from "./flow-editor-state";
 
-export function EditorHeader() {
+export function EditorHeader({
+  isFullscreen = false,
+  onToggleFullscreen,
+}: {
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+} = {}) {
   const router = useRouter();
   const t = useTranslations("Flows.header");
+  const tBuilder = useTranslations("Flows.builder");
   const {
     flow,
     state,
@@ -60,7 +68,7 @@ export function EditorHeader() {
   } = useFlowEditor();
 
   return (
-    <div className="flex flex-col gap-1.5 px-6 pt-5">
+    <div className={cn("flex flex-col gap-1.5 px-6", isFullscreen ? "py-3" : "pt-5")}>
       <div className="flex flex-wrap items-center gap-3">
         {/* ---- left: back · icon · name · status · edited ---- */}
         <button
@@ -157,19 +165,32 @@ export function EditorHeader() {
             )}
             {t("save")}
           </Button>
+          {isFullscreen && onToggleFullscreen && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={onToggleFullscreen}
+              title={tBuilder("exitFullscreen")}
+            >
+              <Minimize2 className="h-3.5 w-3.5" />
+              {tBuilder("exitFullscreen")}
+            </Button>
+          )}
         </div>
       </div>
 
       {/* ---- description note (subtle, inline-editable) ---- */}
-      <input
-        value={state.description}
-        onChange={(e) =>
-          setState((s) => ({ ...s, description: e.target.value }))
-        }
-        placeholder={t("descriptionPlaceholder")}
-        aria-label={t("descriptionLabel")}
-        className="w-full max-w-[78ch] rounded-md border border-transparent bg-transparent px-2 py-1 text-[13px] text-muted-foreground outline-none transition-colors placeholder:text-muted-foreground/60 hover:bg-muted/50 focus:border-primary focus:bg-transparent focus:text-foreground"
-      />
+      {!isFullscreen && (
+        <input
+          value={state.description}
+          onChange={(e) =>
+            setState((s) => ({ ...s, description: e.target.value }))
+          }
+          placeholder={t("descriptionPlaceholder")}
+          aria-label={t("descriptionLabel")}
+          className="w-full max-w-[78ch] rounded-md border border-transparent bg-transparent px-2 py-1 text-[13px] text-muted-foreground outline-none transition-colors placeholder:text-muted-foreground/60 hover:bg-muted/50 focus:border-primary focus:bg-transparent focus:text-foreground"
+        />
+      )}
     </div>
   );
 }

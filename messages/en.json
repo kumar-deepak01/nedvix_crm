@@ -1448,6 +1448,8 @@
       "noNodeSelected": "No node selected",
       "noNodeDesc": "Select a node on the canvas to edit its configuration.",
       "editorView": "Editor view",
+      "enterFullscreen": "Full screen canvas",
+      "exitFullscreen": "Exit full screen",
       "form": {
         "advancesTo": "Advances to",
         "textToCustomer": "Text sent to the customer",

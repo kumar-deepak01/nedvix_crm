@@ -1448,6 +1448,8 @@
       "noNodeSelected": "Nenhum nó selecionado",
       "noNodeDesc": "Selecione um nó no diagrama para editar sua configuração.",
       "editorView": "Visualização do editor",
+      "enterFullscreen": "Tela cheia",
+      "exitFullscreen": "Sair da tela cheia",
       "form": {
         "advancesTo": "Avança para",
         "textToCustomer": "Texto enviado ao cliente",

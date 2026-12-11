@@ -1448,6 +1448,8 @@
       "noNodeSelected": "Ningún nodo seleccionado",
       "noNodeDesc": "Selecciona un nodo en el lienzo para editar su configuración.",
       "editorView": "Vista del editor",
+      "enterFullscreen": "Pantalla completa",
+      "exitFullscreen": "Salir de pantalla completa",
       "form": {
         "advancesTo": "Avanza a",
         "textToCustomer": "Texto enviado al cliente",

@@ -41,6 +41,7 @@ import {
   applyNodeChanges,
   Background,
   BackgroundVariant,
+  ControlButton,
   Controls,
   Handle,
   MiniMap,
@@ -57,7 +58,7 @@ import {
   type OnNodeDrag,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Plus, Trash2 } from 'lucide-react';
+import { Maximize2, Minimize2, Plus, Trash2 } from 'lucide-react';
 
 import { useTranslations } from 'next-intl';
 
@@ -265,15 +266,30 @@ const NODE_TYPES = { flow: FlowNodeCard };
  * (notably, the pan-to-flash effect). The split is required because
  * useReactFlow() must be called inside a ReactFlowProvider.
  */
-export function FlowCanvas() {
+export function FlowCanvas({
+  isFullscreen = false,
+  onToggleFullscreen,
+}: {
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+} = {}) {
   return (
     <ReactFlowProvider>
-      <FlowCanvasInner />
+      <FlowCanvasInner
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={onToggleFullscreen}
+      />
     </ReactFlowProvider>
   );
 }
 
-function FlowCanvasInner() {
+function FlowCanvasInner({
+  isFullscreen = false,
+  onToggleFullscreen,
+}: {
+  isFullscreen?: boolean;
+  onToggleFullscreen?: () => void;
+}) {
   const t = useTranslations('Flows.builder');
   const {
     state,
@@ -557,7 +573,22 @@ function FlowCanvasInner() {
           <Controls
             className="!border-border !bg-card [&_button]:!border-border [&_button]:!bg-card [&_button:hover]:!bg-muted [&_button_svg]:!fill-foreground !overflow-hidden !rounded-xl !border !shadow-[0_6px_20px_-8px_rgba(0,0,0,0.5)]"
             showInteractive={false}
-          />
+          >
+            {onToggleFullscreen && (
+              <ControlButton
+                onClick={onToggleFullscreen}
+                title={isFullscreen ? t('exitFullscreen') : t('enterFullscreen')}
+                aria-label={isFullscreen ? t('exitFullscreen') : t('enterFullscreen')}
+                className="!text-foreground [&_svg]:!fill-none [&_svg]:!stroke-current"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </ControlButton>
+            )}
+          </Controls>
           <MiniMap
             pannable
             zoomable
