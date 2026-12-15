@@ -20,6 +20,15 @@ const tablesWithoutDomainData = new Set([
   "appointment_message_templates",
   "appointment_notification_rules",
   "appointment_notification_logs",
+  "lead_intelligence_settings",
+  "lead_classification_history",
+  "lead_intelligence_rules",
+  "lead_intelligence_events",
+  "lead_followups",
+  "lead_scheduled_jobs",
+  "lead_notification_dedupe",
+  "lead_ai_analysis_windows",
+  "lead_ai_usage_daily",
 ]);
 
 function accountScopedTables(): Set<string> {

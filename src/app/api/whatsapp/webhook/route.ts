@@ -47,6 +47,7 @@ import {
 } from '@/lib/whatsapp/coexistence/webhook-handlers'
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 import { maybeAutoAssignConversation } from '@/lib/whatsapp/auto-assign'
+import { processInboundLeadIntelligence } from '@/lib/pipelines/lead-processor'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -1258,13 +1259,30 @@ async function processMessage(
 
   // Ensure conversation.created settles before message.received.
   await convCreatedPromise
-  await dispatchWebhookEvent(supabaseAdmin(), accountId, 'message.received', {
-    conversation_id: conversation.id,
-    contact_id: contactRecord.id,
-    whatsapp_message_id: message.id,
-    content_type: contentType,
-    text: contentText,
-  })
+  await Promise.all([
+    dispatchWebhookEvent(supabaseAdmin(), accountId, 'message.received', {
+      conversation_id: conversation.id,
+      contact_id: contactRecord.id,
+      whatsapp_message_id: message.id,
+      content_type: contentType,
+      text: contentText,
+    }),
+    inboundText.trim() && typeof processInboundLeadIntelligence === 'function'
+      ? processInboundLeadIntelligence({
+          admin: supabaseAdmin(),
+          accountId,
+          userId: configOwnerUserId,
+          contactId: contactRecord.id,
+          contactLabel: contactRecord.name || identityDisplayName(identity) || 'WhatsApp Lead',
+          conversationId: conversation.id,
+          whatsappMessageId: message.id,
+          messageText: inboundText,
+          receivedAt,
+        }).catch((err) => {
+          console.warn('[lead-intel] hook failed (continuing):', err)
+        })
+      : Promise.resolve(),
+  ])
   } finally {
     // Guarantee instant read receipt settles inside `after()` even on
     // early returns (reactions, duplicates, etc.).

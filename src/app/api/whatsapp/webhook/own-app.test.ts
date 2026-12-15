@@ -48,6 +48,7 @@ vi.mock('@/lib/whatsapp/mirror-inbound-media', () => ({
 vi.mock('@/lib/automations/engine', () => ({
   resumeAwaitingReply: vi.fn(async () => false),
   runAutomationsForTrigger: vi.fn(async () => {}),
+  runAutomationsForTriggersBatch: vi.fn(async () => ({ hasActiveAutoResponders: false })),
 }))
 
 vi.mock('@/lib/flows/engine', () => ({

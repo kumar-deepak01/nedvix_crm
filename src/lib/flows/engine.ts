@@ -33,6 +33,7 @@
  */
 
 import { supabaseAdmin } from "./admin-client";
+import { processLeadLifecycleEvent } from "@/lib/pipelines/event-hooks";
 import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,
@@ -1175,6 +1176,25 @@ async function handleReplyForActiveRun(
         captured_length: captured.length,
       });
       const outcome = await advanceFromNodeKey(db, run, cfg.next_node_key, nodes);
+      if (outcome.outcome === "completed") {
+        try {
+          await processLeadLifecycleEvent(
+            {
+              accountId: run.account_id,
+              triggerEvent: "flow_completed",
+              idempotencyKey: `flow_completed:${run.id}:${message.meta_message_id}`,
+              contactId: run.contact_id,
+              conversationId: run.conversation_id,
+              flowId: flow.id,
+              nodeKey: currentNode.node_key,
+              reason: `Flow "${flow.name}" completed`,
+            },
+            db,
+          );
+        } catch (hookErr) {
+          console.warn("[lead-intel] flow_completed hook failed:", hookErr);
+        }
+      }
       return { consumed: true, flow_run_id: run.id, outcome: outcome.outcome };
     }
   }
@@ -1184,6 +1204,47 @@ async function handleReplyForActiveRun(
       return lostReplyRace(db, run, currentNode.node_key);
     }
     const outcome = await advanceFromNodeKey(db, run, matched, nodes);
+    if (message.kind === "interactive_reply") {
+      const triggerEvent =
+        currentNode.node_type === "send_list" ? "flow_list_selected" : "flow_button_clicked";
+      try {
+        await processLeadLifecycleEvent(
+          {
+            accountId: run.account_id,
+            triggerEvent,
+            idempotencyKey: `${triggerEvent}:${run.id}:${message.meta_message_id}`,
+            contactId: run.contact_id,
+            conversationId: run.conversation_id,
+            flowId: flow.id,
+            nodeKey: currentNode.node_key,
+            replyId: message.reply_id,
+            reason: `Flow "${flow.name}" ${triggerEvent === "flow_list_selected" ? "list item" : "button"} "${message.reply_id}" selected`,
+          },
+          db,
+        );
+      } catch (hookErr) {
+        console.warn("[lead-intel] flow interactive hook failed:", hookErr);
+      }
+    }
+    if (outcome.outcome === "completed") {
+      try {
+        await processLeadLifecycleEvent(
+          {
+            accountId: run.account_id,
+            triggerEvent: "flow_completed",
+            idempotencyKey: `flow_completed:${run.id}:${message.meta_message_id}`,
+            contactId: run.contact_id,
+            conversationId: run.conversation_id,
+            flowId: flow.id,
+            nodeKey: currentNode.node_key,
+            reason: `Flow "${flow.name}" completed`,
+          },
+          db,
+        );
+      } catch (hookErr) {
+        console.warn("[lead-intel] flow_completed hook failed:", hookErr);
+      }
+    }
     return {
       consumed: true,
       flow_run_id: run.id,

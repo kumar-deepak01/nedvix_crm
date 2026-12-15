@@ -2,6 +2,7 @@ import type { AccountContext } from "@/lib/auth/account";
 import { hasMinRole } from "@/lib/auth/roles";
 import { checkConversationAccess } from "@/lib/auth/conversation-access";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
+import { processLeadLifecycleEvent } from "@/lib/pipelines/event-hooks";
 import {
   assertCalendarEntitlement,
   EntitlementDeniedError,
@@ -1047,6 +1048,23 @@ export async function createEventWithPolicy(
     end_at: created.end_at,
   });
 
+  if (created.deal_id || created.contact_id) {
+    try {
+      await processLeadLifecycleEvent({
+        accountId: ctx.accountId,
+        triggerEvent: "appointment_created",
+        idempotencyKey: `cal_created:${created.id}`,
+        dealId: created.deal_id,
+        contactId: created.contact_id,
+        conversationId: created.conversation_id,
+        eventTitle: created.title,
+        reason: `Calendar appointment created: ${created.title}`,
+      });
+    } catch (hookErr) {
+      console.warn("[lead-intel] calendar create hook failed:", hookErr);
+    }
+  }
+
   const [enriched] = await enrichEvents(ctx, [created]);
   return {
     event: enriched,
@@ -1235,6 +1253,37 @@ export async function updateEvent(
     start_at: updated.start_at,
     end_at: updated.end_at,
   });
+
+  if (updated.deal_id || updated.contact_id) {
+    const mappedTrigger =
+      action === "cancelled"
+        ? "appointment_cancelled"
+        : action === "rescheduled"
+          ? "appointment_rescheduled"
+          : action === "status_changed" && updated.status === "confirmed"
+            ? "appointment_confirmed"
+            : action === "status_changed" && updated.status === "completed"
+              ? "appointment_completed"
+              : action === "status_changed" && updated.status === "no_show"
+                ? "appointment_no_show"
+                : null;
+    if (mappedTrigger) {
+      try {
+        await processLeadLifecycleEvent({
+          accountId: ctx.accountId,
+          triggerEvent: mappedTrigger,
+          idempotencyKey: `cal_${mappedTrigger}:${updated.id}:${updated.updated_at}`,
+          dealId: updated.deal_id,
+          contactId: updated.contact_id,
+          conversationId: updated.conversation_id,
+          eventTitle: updated.title,
+          reason: `Calendar appointment ${mappedTrigger.replace("appointment_", "")}: ${updated.title}`,
+        });
+      } catch (hookErr) {
+        console.warn("[lead-intel] calendar update hook failed:", hookErr);
+      }
+    }
+  }
 
   const [enriched] = await enrichEvents(ctx, [updated]);
   return enriched;

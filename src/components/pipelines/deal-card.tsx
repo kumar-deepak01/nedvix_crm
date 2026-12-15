@@ -1,9 +1,11 @@
 "use client";
 
 import type { Deal, PipelineStage } from "@/types";
-import { Calendar, Check, X } from "lucide-react";
+import { Calendar, Check, Clock, X } from "lucide-react";
 import { formatCurrency } from "@/lib/currency";
 import { useLocale, useTranslations } from "next-intl";
+import { LeadTemperatureBadge, LeadScoreBadge } from "./lead-temperature-badge";
+import { computeDealAging } from "@/lib/pipelines/aging-and-decay";
 
 interface DealCardProps {
   deal: Deal;
@@ -31,6 +33,7 @@ export function DealCard({ deal, stage, onEdit, isOverlay }: DealCardProps) {
   const locale = useLocale();
   const contactLabel = deal.contact?.name || deal.contact?.phone || t("noContact");
   const assigneeLabel = deal.assignee?.full_name || null;
+  const aging = computeDealAging(deal, stage);
 
   return (
     <button
@@ -73,6 +76,28 @@ export function DealCard({ deal, stage, onEdit, isOverlay }: DealCardProps) {
         )}
       </div>
 
+      {/* Temperature + Score pills */}
+      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+        <LeadTemperatureBadge temperature={deal.lead_temperature} />
+        <LeadScoreBadge score={deal.lead_score} />
+        {deal.source && deal.source !== "manual" && (
+          <span className="rounded-full border border-border px-1.5 py-0.5 text-[10px] capitalize text-muted-foreground">
+            {deal.source}
+          </span>
+        )}
+        {aging.slaBreached && (
+          <span className="rounded-full bg-red-500/15 px-1.5 py-0.5 text-[10px] font-medium text-red-500">
+            SLA
+          </span>
+        )}
+        {aging.isStale && (
+          <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-600 dark:text-amber-400">
+            <Clock className="size-2.5" />
+            {aging.daysSinceCustomerActivity ?? aging.daysSinceCreated}d
+          </span>
+        )}
+      </div>
+
       {/* Contact row */}
       <div className="mt-2 flex items-center gap-2">
         <span className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[10px] font-semibold text-foreground">
@@ -80,6 +105,12 @@ export function DealCard({ deal, stage, onEdit, isOverlay }: DealCardProps) {
         </span>
         <span className="truncate text-xs text-muted-foreground">{contactLabel}</span>
       </div>
+
+      {deal.classification_reason && (
+        <p className="mt-1.5 line-clamp-2 text-[11px] text-muted-foreground">
+          {deal.classification_reason}
+        </p>
+      )}
 
       <div className="mt-2 flex items-center justify-between">
         <span className="text-sm font-bold text-primary">
@@ -93,16 +124,22 @@ export function DealCard({ deal, stage, onEdit, isOverlay }: DealCardProps) {
         )}
       </div>
 
-      {assigneeLabel && (
-        <div className="mt-2 flex items-center justify-end">
+      <div className="mt-2 flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1 truncate">
+          <Clock className="h-3 w-3 shrink-0" />
+          {deal.last_customer_activity_at
+            ? `Active ${formatDate(deal.last_customer_activity_at, locale)}`
+            : `Created ${formatDate(deal.created_at, locale)}`}
+        </span>
+        {assigneeLabel && (
           <span
             title={assigneeLabel}
-            className="flex h-5 w-5 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary"
+            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[10px] font-semibold text-primary"
           >
             {initials(assigneeLabel)}
           </span>
-        </div>
-      )}
+        )}
+      </div>
     </button>
   );
 }

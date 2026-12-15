@@ -202,7 +202,14 @@ export interface Conversation {
 // Notifications (migration 027)
 // ============================================================
 
-export type NotificationType = 'conversation_assigned';
+export type NotificationType =
+  | 'conversation_assigned'
+  | 'unassigned_lead'
+  | 'lead_hot'
+  | 'lead_followup_due'
+  | 'lead_followup_overdue'
+  | 'lead_reengaged'
+  | 'lead_no_show';
 
 export interface Notification {
   id: string;
@@ -384,10 +391,47 @@ export interface PipelineStage {
   name: string;
   position: number;
   color: string;
+  is_won?: boolean;
+  is_lost?: boolean;
+  sla_hours?: number | null;
   created_at: string;
 }
 
 export type DealStatus = 'open' | 'won' | 'lost';
+export type LeadTemperature = 'hot' | 'warm' | 'cold' | 'unclassified';
+export type ClassificationSource = 'unclassified' | 'manual' | 'rule' | 'ai' | 'event';
+
+export type LeadAiAnalysisStatus =
+  | 'not_analyzed'
+  | 'pending_window'
+  | 'queued'
+  | 'processing'
+  | 'completed'
+  | 'suggested'
+  | 'skipped_quota'
+  | 'failed';
+
+export interface LeadAiSuggestion {
+  temperature: LeadTemperature;
+  score: number;
+  stage_id: string | null;
+  intent: string;
+  reason: string;
+  evidence: string[];
+  objections: string[];
+  next_action: string;
+  suggested_followup?: {
+    title: string;
+    delay_minutes?: number;
+    priority?: LeadFollowupPriority;
+  } | null;
+  human_attention_required: boolean;
+  confidence: number;
+  ambiguous: boolean;
+  provider: string;
+  model: string;
+  analyzed_at: string;
+}
 
 export interface Deal {
   id: string;
@@ -399,19 +443,233 @@ export interface Deal {
    * contact is deleted (ON DELETE SET NULL). History preserved.
    */
   contact_id: string | null;
-  conversation_id?: string;
-  assigned_to?: string;
+  conversation_id?: string | null;
+  assigned_to?: string | null;
   title: string;
   value: number;
   currency?: string;
   notes?: string;
   expected_close_date?: string;
   status?: DealStatus;
+  closed_at?: string | null;
+  lead_temperature?: LeadTemperature;
+  lead_score?: number | null;
+  classification_reason?: string | null;
+  classification_source?: ClassificationSource;
+  matched_rule_name?: string | null;
+  manual_override?: boolean;
+  source?: string;
+  last_customer_activity_at?: string | null;
+  stage_entered_at?: string | null;
+  last_decay_at?: string | null;
+  auto_created?: boolean;
+  ai_analysis_status?: LeadAiAnalysisStatus | null;
+  ai_last_analyzed_at?: string | null;
+  ai_intent_summary?: string | null;
+  ai_suggested_action?: string | null;
+  ai_evidence?: string[] | null;
+  ai_objections?: string[] | null;
+  ai_confidence?: number | null;
+  ai_human_attention_required?: boolean;
+  ai_pending_suggestion?: LeadAiSuggestion | null;
   created_at: string;
   updated_at?: string;
   contact?: Contact;
   stage?: PipelineStage;
   assignee?: Profile;
+}
+
+export interface LeadIntelligenceSettings {
+  account_id: string;
+  is_enabled: boolean;
+  classification_mode: 'rule_based' | 'hybrid' | 'full_ai';
+  default_date_range: string;
+  default_date_basis: 'created_at' | 'last_customer_activity_at' | 'stage_entered_at' | 'closed_at';
+  default_view: 'board' | 'list' | 'analytics';
+  timezone: string | null;
+  auto_create_deals?: boolean;
+  auto_create_pipeline_id?: string | null;
+  auto_create_stage_id?: string | null;
+  auto_create_default_temperature?: LeadTemperature;
+  auto_move_stages?: boolean;
+  auto_scoring_enabled?: boolean;
+  respect_manual_override?: boolean;
+  auto_followups_enabled?: boolean;
+  default_followup_due_minutes?: number;
+  decay_enabled?: boolean;
+  hot_to_warm_days?: number;
+  warm_to_cold_days?: number;
+  decay_skip_if_upcoming_appointment?: boolean;
+  decay_skip_if_pending_followup?: boolean;
+  reengagement_alerts_enabled?: boolean;
+  auto_whatsapp_followups_enabled?: boolean;
+  whatsapp_followup_max_attempts?: number;
+  whatsapp_followup_min_interval_hours?: number;
+  whatsapp_followup_business_hours_only?: boolean;
+  whatsapp_followup_business_start_hour?: number;
+  whatsapp_followup_business_end_hour?: number;
+  whatsapp_followup_stop_on_reply?: boolean;
+  whatsapp_followup_stop_on_conversion?: boolean;
+  internal_notifications_enabled?: boolean;
+  notify_on_hot_lead?: boolean;
+  notify_on_followup_due?: boolean;
+  notify_on_followup_overdue?: boolean;
+  notify_on_reengagement?: boolean;
+  notify_on_no_show?: boolean;
+  ai_classification_enabled?: boolean;
+  ai_analysis_window_minutes?: number;
+  ai_suggestion_only?: boolean;
+  ai_min_confidence?: number;
+  ai_daily_limit?: number;
+  ai_monthly_limit?: number;
+  ai_max_context_messages?: number;
+  ai_max_output_tokens?: number;
+}
+
+export type LeadRuleTriggerEvent =
+  | 'customer_message'
+  | 'new_enquiry'
+  | 'appointment_created'
+  | 'appointment_confirmed'
+  | 'appointment_rescheduled'
+  | 'appointment_cancelled'
+  | 'appointment_completed'
+  | 'appointment_no_show'
+  | 'flow_completed'
+  | 'flow_button_clicked'
+  | 'flow_list_selected'
+  | 'lead_reengaged';
+
+export interface LeadRuleConditions {
+  keywords?: string[];
+  exact_phrases?: string[];
+  whole_word?: boolean;
+  excluded_keywords?: string[];
+  spelling_variations?: string[];
+  stage_ids?: string[];
+  temperatures?: LeadTemperature[];
+  min_score?: number | null;
+  max_score?: number | null;
+  flow_id?: string | null;
+  node_key?: string | null;
+  reply_id?: string | null;
+}
+
+export interface LeadRuleActions {
+  set_temperature?: LeadTemperature;
+  set_score?: number | null;
+  score_delta?: number | null;
+  move_stage_id?: string | null;
+  allow_backward_stage?: boolean;
+  create_followup?: {
+    title: string;
+    reason?: string | null;
+    delay_minutes?: number;
+    priority?: LeadFollowupPriority;
+  } | null;
+  notify_assigned_agent?: boolean;
+  notify_admins?: boolean;
+  send_whatsapp_followup?: {
+    delay_minutes?: number;
+    template_name?: string | null;
+    template_language?: string | null;
+    message_text?: string | null;
+  } | null;
+}
+
+export interface LeadIntelligenceRule {
+  id: string;
+  account_id: string;
+  name: string;
+  description: string | null;
+  trigger_event: LeadRuleTriggerEvent;
+  condition_logic: 'AND' | 'OR';
+  conditions: LeadRuleConditions;
+  actions: LeadRuleActions;
+  priority: number;
+  stop_on_match: boolean;
+  is_active: boolean;
+  is_greeting_rule: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export type LeadFollowupPriority = 'low' | 'medium' | 'high' | 'urgent';
+export type LeadFollowupStatus = 'pending' | 'completed' | 'cancelled';
+export type LeadFollowupCreationSource =
+  | 'manual'
+  | 'rule'
+  | 'calendar_event'
+  | 'flow_event'
+  | 'decay_reengagement';
+
+export interface LeadFollowup {
+  id: string;
+  account_id: string;
+  deal_id: string;
+  contact_id: string | null;
+  conversation_id: string | null;
+  assigned_to: string | null;
+  created_by: string | null;
+  title: string;
+  reason: string | null;
+  due_at: string;
+  priority: LeadFollowupPriority;
+  status: LeadFollowupStatus;
+  creation_source: LeadFollowupCreationSource;
+  source_rule_id: string | null;
+  reminder_status: 'none' | 'scheduled' | 'sent' | 'skipped' | 'failed';
+  completed_at: string | null;
+  completed_by: string | null;
+  cancelled_at: string | null;
+  whatsapp_attempt_count: number;
+  last_whatsapp_sent_at: string | null;
+  created_at: string;
+  updated_at: string;
+  is_overdue?: boolean;
+  deal?: {
+    id: string;
+    title: string;
+    lead_temperature?: LeadTemperature;
+    lead_score?: number | null;
+    status?: DealStatus;
+    stage_id?: string;
+    pipeline_id?: string;
+  } | null;
+  contact?: {
+    id: string;
+    name: string | null;
+    phone: string | null;
+  } | null;
+  assignee?: {
+    user_id: string;
+    full_name: string | null;
+    email: string | null;
+  } | null;
+}
+
+export interface LeadClassificationHistoryItem {
+  id: string;
+  account_id: string;
+  deal_id: string;
+  actor_id: string | null;
+  event_type: string;
+  previous_temperature: string | null;
+  new_temperature: string | null;
+  previous_score: number | null;
+  new_score: number | null;
+  previous_stage_id: string | null;
+  new_stage_id: string | null;
+  matched_rule_id?: string | null;
+  matched_rule_name?: string | null;
+  event_id?: string | null;
+  classification_source?: string;
+  provider?: string | null;
+  model?: string | null;
+  ai_confidence?: number | null;
+  application_mode?: string | null;
+  reason: string | null;
+  created_at: string;
 }
 
 export type BroadcastStatus = 'draft' | 'scheduled' | 'sending' | 'sent' | 'failed';

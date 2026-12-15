@@ -2,11 +2,34 @@
 
 import { useState, useEffect, useRef, useCallback } from "react";
 import { createClient } from "@/lib/supabase/client";
-import type { Pipeline, PipelineStage, Deal } from "@/types";
+import type {
+  Pipeline,
+  PipelineStage,
+  Deal,
+  LeadIntelligenceSettings,
+  LeadTemperature,
+  Profile,
+} from "@/types";
 import { PipelineBoard } from "@/components/pipelines/pipeline-board";
 import { PipelineSettings } from "@/components/pipelines/pipeline-settings";
 import { DealForm } from "@/components/pipelines/deal-form";
-import { PipelineAnalytics } from "@/components/pipelines/pipeline-analytics";
+import {
+  PipelineAnalytics,
+  type PipelineAnalyticsData,
+} from "@/components/pipelines/pipeline-analytics";
+import { PipelineListView } from "@/components/pipelines/pipeline-list-view";
+import { LeadInsightsDrawer } from "@/components/pipelines/lead-insights-drawer";
+import { LeadIntelligenceSettingsDialog } from "@/components/pipelines/lead-intelligence-settings-dialog";
+import { ClassificationRulesDialog } from "@/components/pipelines/classification-rules-dialog";
+import { FollowupsView } from "@/components/pipelines/followups-view";
+import { AnalyzeExistingLeadsDialog } from "@/components/pipelines/analyze-existing-leads-dialog";
+import type {
+  DateBasis,
+  DateRangePreset,
+  QuickView,
+} from "@/lib/pipelines/date-range";
+import type { SalesIntelligenceResult } from "@/lib/pipelines/analytics-engine";
+import type { ExportReportType } from "@/lib/pipelines/csv-export";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -22,9 +45,33 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { GitBranch, Plus, ChevronDown, Settings } from "lucide-react";
+import {
+  GitBranch,
+  Plus,
+  ChevronDown,
+  Settings,
+  Flame,
+  Sun,
+  Snowflake,
+  HelpCircle,
+  Users,
+  LayoutGrid,
+  List,
+  BarChart2,
+  Search,
+  SlidersHorizontal,
+  Calendar,
+  AlertCircle,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useCan } from "@/hooks/use-can";
 import { useAuth } from "@/hooks/use-auth";
@@ -59,7 +106,48 @@ export default function PipelinesPage() {
   const [selectedPipelineId, setSelectedPipelineId] = useState<string>("");
   const [stages, setStages] = useState<PipelineStage[]>([]);
   const [deals, setDeals] = useState<Deal[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [summary, setSummary] = useState({
+    total: 0,
+    hot: 0,
+    warm: 0,
+    cold: 0,
+    unclassified: 0,
+  });
+  const [analytics, setAnalytics] = useState<PipelineAnalyticsData | null>(null);
+  const [salesIntelligence, setSalesIntelligence] = useState<SalesIntelligenceResult | null>(null);
+  const [intelligenceLoading, setIntelligenceLoading] = useState(false);
+  const [compareEnabled, setCompareEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [leadsLoading, setLeadsLoading] = useState(false);
+  const [leadsError, setLeadsError] = useState<string | null>(null);
+
+  // Smart Pipeline L1 filters & view
+  const [viewMode, setViewMode] = useState<"board" | "list" | "followups" | "analytics">("board");
+  const [dateRange, setDateRange] = useState<DateRangePreset>("today");
+  const [dateBasis, setDateBasis] = useState<DateBasis>("created_at");
+  const [customFrom, setCustomFrom] = useState("");
+  const [customTo, setCustomTo] = useState("");
+  const [appliedFrom, setAppliedFrom] = useState("");
+  const [appliedTo, setAppliedTo] = useState("");
+  const [quickView, setQuickView] = useState<QuickView>("none");
+  const [temperatureFilter, setTemperatureFilter] = useState<"all" | LeadTemperature>("all");
+  const [stageFilter, setStageFilter] = useState<string>("all");
+  const [assignedFilter, setAssignedFilter] = useState<string>("all");
+  const [sourceFilter, setSourceFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState("created_at");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
+  const [page, setPage] = useState(1);
+  const pageSize = 50;
+
+  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [intelSettings, setIntelSettings] = useState<LeadIntelligenceSettings | null>(null);
+  const [intelSettingsOpen, setIntelSettingsOpen] = useState(false);
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const [analyzeBatchOpen, setAnalyzeBatchOpen] = useState(false);
+  const [insightsDeal, setInsightsDeal] = useState<Deal | null>(null);
+  const [insightsOpen, setInsightsOpen] = useState(false);
 
   // Dialog / sheet state
   const [newPipelineOpen, setNewPipelineOpen] = useState(false);
@@ -102,14 +190,76 @@ export default function PipelinesPage() {
 
   const loadDeals = useCallback(
     async (pipelineId: string) => {
-      const { data } = await supabase
-        .from("deals")
-        .select("*, contact:contacts(*), assignee:profiles!deals_assigned_to_fkey(*)")
-        .eq("pipeline_id", pipelineId)
-        .order("created_at", { ascending: false });
-      return (data ?? []) as Deal[];
+      setLeadsLoading(true);
+      setLeadsError(null);
+      try {
+        const tz =
+          intelSettings?.timezone ||
+          (typeof Intl !== "undefined"
+            ? Intl.DateTimeFormat().resolvedOptions().timeZone
+            : "UTC") ||
+          "UTC";
+        const params = new URLSearchParams({
+          pipelineId,
+          dateRange,
+          dateBasis,
+          quickView,
+          temperature: temperatureFilter,
+          stageId: stageFilter,
+          assignedTo: assignedFilter,
+          source: sourceFilter,
+          search: searchQuery.trim(),
+          sortBy,
+          sortDir,
+          page: String(page),
+          pageSize: String(pageSize),
+          tz,
+        });
+        if (dateRange === "custom") {
+          if (appliedFrom) params.set("from", appliedFrom);
+          if (appliedTo) params.set("to", appliedTo);
+        }
+        const res = await fetch(`/api/pipelines/leads?${params.toString()}`);
+        const json = await res.json().catch(() => null);
+        if (!res.ok) {
+          throw new Error(json?.error || "Failed to load leads");
+        }
+        setTotalCount(json.totalCount ?? 0);
+        setSummary(
+          json.summary ?? {
+            total: 0,
+            hot: 0,
+            warm: 0,
+            cold: 0,
+            unclassified: 0,
+          },
+        );
+        setAnalytics(json.analytics ?? null);
+        return (json.deals ?? []) as Deal[];
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to load leads";
+        setLeadsError(msg);
+        return [];
+      } finally {
+        setLeadsLoading(false);
+      }
     },
-    [supabase],
+    [
+      intelSettings?.timezone,
+      dateRange,
+      dateBasis,
+      quickView,
+      temperatureFilter,
+      stageFilter,
+      assignedFilter,
+      sourceFilter,
+      searchQuery,
+      sortBy,
+      sortDir,
+      page,
+      appliedFrom,
+      appliedTo,
+    ],
   );
 
   const seedDefaultPipeline = useCallback(async (): Promise<Pipeline | null> => {
@@ -142,6 +292,32 @@ export default function PipelinesPage() {
 
     return pipeline as Pipeline;
   }, [supabase, accountId, t]);
+
+  // Load organization Lead Intelligence settings & team profiles
+  useEffect(() => {
+    if (!accountId) return;
+    fetch("/api/pipelines/settings")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.settings) {
+          const s = data.settings as LeadIntelligenceSettings;
+          setIntelSettings(s);
+          if (s.default_date_range) setDateRange(s.default_date_range as DateRangePreset);
+          if (s.default_date_basis) setDateBasis(s.default_date_basis);
+          if (s.default_view) setViewMode(s.default_view);
+        }
+      })
+      .catch(() => {});
+
+    supabase
+      .from("profiles")
+      .select("user_id, full_name, email, account_role")
+      .eq("account_id", accountId)
+      .order("full_name")
+      .then(({ data }) => {
+        if (data) setProfiles(data as Profile[]);
+      });
+  }, [accountId, supabase]);
 
   // Initial load + seed-if-empty
   useEffect(() => {
@@ -199,6 +375,110 @@ export default function PipelinesPage() {
     };
   }, [selectedPipelineId, loadStages, loadDeals]);
 
+  // Load L4 Sales Intelligence only when Analytics view is active
+  useEffect(() => {
+    if (viewMode !== "analytics" || !selectedPipelineId) return;
+    let cancelled = false;
+    setIntelligenceLoading(true);
+    const tz =
+      intelSettings?.timezone ||
+      (typeof Intl !== "undefined"
+        ? Intl.DateTimeFormat().resolvedOptions().timeZone
+        : "UTC");
+    const qs = new URLSearchParams({
+      pipelineId: selectedPipelineId,
+      dateRange,
+      tz,
+      compare: String(compareEnabled),
+      assignedTo: assignedFilter,
+      source: sourceFilter,
+      stageId: stageFilter,
+    });
+    if (dateRange === "custom" && appliedFrom) qs.set("from", appliedFrom);
+    if (dateRange === "custom" && appliedTo) qs.set("to", appliedTo);
+
+    fetch(`/api/pipelines/analytics?${qs.toString()}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled && data?.intelligence) {
+          setSalesIntelligence(data.intelligence);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setIntelligenceLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    viewMode,
+    selectedPipelineId,
+    dateRange,
+    appliedFrom,
+    appliedTo,
+    compareEnabled,
+    assignedFilter,
+    sourceFilter,
+    stageFilter,
+    intelSettings?.timezone,
+  ]);
+
+  const handleOpenDealInsights = useCallback(
+    async (dealId: string) => {
+      const found = deals.find((d) => d.id === dealId);
+      if (found) {
+        setInsightsDeal(found);
+        setInsightsOpen(true);
+        return;
+      }
+      const res = await fetch(`/api/pipelines/leads/${encodeURIComponent(dealId)}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json?.deal) {
+          setInsightsDeal(json.deal);
+          setInsightsOpen(true);
+          return;
+        }
+      }
+      toast.error("Could not load lead details");
+    },
+    [deals],
+  );
+
+  const handleExportCsv = useCallback(
+    (report: ExportReportType) => {
+      if (!selectedPipelineId) return;
+      const tz =
+        intelSettings?.timezone ||
+        (typeof Intl !== "undefined"
+          ? Intl.DateTimeFormat().resolvedOptions().timeZone
+          : "UTC");
+      const qs = new URLSearchParams({
+        pipelineId: selectedPipelineId,
+        report,
+        dateRange,
+        tz,
+        assignedTo: assignedFilter,
+        source: sourceFilter,
+        stageId: stageFilter,
+      });
+      if (dateRange === "custom" && appliedFrom) qs.set("from", appliedFrom);
+      if (dateRange === "custom" && appliedTo) qs.set("to", appliedTo);
+      window.open(`/api/pipelines/export?${qs.toString()}`, "_blank", "noopener");
+    },
+    [
+      selectedPipelineId,
+      dateRange,
+      appliedFrom,
+      appliedTo,
+      assignedFilter,
+      sourceFilter,
+      stageFilter,
+      intelSettings?.timezone,
+    ],
+  );
+
   const refreshPipelines = useCallback(async () => {
     const list = await loadPipelines();
     setPipelines(list);
@@ -216,6 +496,29 @@ export default function PipelinesPage() {
     if (!selectedPipelineId) return;
     setDeals(await loadDeals(selectedPipelineId));
   }, [loadDeals, selectedPipelineId]);
+
+  // Real-time deal updates scoped to accountId
+  useEffect(() => {
+    if (!accountId || !selectedPipelineId) return;
+    const channel = supabase
+      .channel(`pipelines:deals:${accountId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "deals",
+          filter: `account_id=eq.${accountId}`,
+        },
+        () => {
+          refreshDeals();
+        },
+      )
+      .subscribe();
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [accountId, selectedPipelineId, supabase, refreshDeals]);
 
   const handleDealMoved = useCallback(
     async (dealId: string, newStageId: string) => {
@@ -369,7 +672,93 @@ export default function PipelinesPage() {
           </DropdownMenu>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Date Range */}
+          <Select
+            value={dateRange}
+            onValueChange={(v) => {
+              const preset = v as DateRangePreset;
+              setDateRange(preset);
+              if (quickView === "all_active_leads" || quickView === "todays_new_leads") {
+                setQuickView("none");
+              }
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="h-9 w-[150px] bg-card border-border text-xs">
+              <Calendar className="size-3.5 mr-1.5 text-muted-foreground shrink-0" />
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="today">Today</SelectItem>
+              <SelectItem value="yesterday">Yesterday</SelectItem>
+              <SelectItem value="last_7_days">Last 7 Days</SelectItem>
+              <SelectItem value="last_14_days">Last 14 Days</SelectItem>
+              <SelectItem value="last_30_days">Last 30 Days</SelectItem>
+              <SelectItem value="this_week">This Week</SelectItem>
+              <SelectItem value="last_week">Last Week</SelectItem>
+              <SelectItem value="this_month">This Month</SelectItem>
+              <SelectItem value="last_month">Last Month</SelectItem>
+              <SelectItem value="this_quarter">This Quarter</SelectItem>
+              <SelectItem value="this_year">This Year</SelectItem>
+              <SelectItem value="all_time">All Time</SelectItem>
+              <SelectItem value="custom">Custom Range</SelectItem>
+            </SelectContent>
+          </Select>
+
+          {/* Date Basis */}
+          <Select
+            value={dateBasis}
+            onValueChange={(v) => {
+              setDateBasis(v as DateBasis);
+              setPage(1);
+            }}
+          >
+            <SelectTrigger className="h-9 w-[165px] bg-card border-border text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="created_at">Lead Created Date</SelectItem>
+              <SelectItem value="last_customer_activity_at">Last Customer Activity</SelectItem>
+              <SelectItem value="stage_entered_at">Stage Changed Date</SelectItem>
+              <SelectItem value="closed_at">Conversion Date</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setRulesOpen(true)}
+            className="h-9 border-border bg-card text-foreground hover:bg-muted text-xs"
+          >
+            <SlidersHorizontal className="mr-1.5 h-3.5 w-3.5" />
+            Classification Rules
+          </Button>
+
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setIntelSettingsOpen(true)}
+            className="h-9 border-border bg-card text-foreground hover:bg-muted text-xs"
+          >
+            <Settings className="mr-1.5 h-3.5 w-3.5" />
+            Intelligence Settings
+          </Button>
+
+          {canEditSettings && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setAnalyzeBatchOpen(true)}
+              className="h-9 border-border bg-card text-foreground hover:bg-muted text-xs"
+            >
+              Analyze Existing Leads
+            </Button>
+          )}
+
           <GatedButton
             variant="outline"
             canAct={canEditSettings}
@@ -393,7 +782,59 @@ export default function PipelinesPage() {
         </div>
       </div>
 
-      {/* Board */}
+      {/* Custom Date Range Bar */}
+      {dateRange === "custom" && (
+        <div className="flex flex-wrap items-end gap-3 rounded-xl border border-border bg-card p-3">
+          <div className="space-y-1">
+            <Label className="text-xs text-muted-foreground">From Date</Label>
+            <Input
+              type="date"
+              value={customFrom}
+              onChange={(e) => setCustomFrom(e.target.value)}
+              className="h-8 w-40 text-xs"
+            />
+          </div>
+          <div className="space-y-1">
+            <Label className="text-xs text-muted-foreground">To Date</Label>
+            <Input
+              type="date"
+              value={customTo}
+              onChange={(e) => setCustomTo(e.target.value)}
+              className="h-8 w-40 text-xs"
+            />
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            className="h-8 bg-primary text-primary-foreground"
+            onClick={() => {
+              setAppliedFrom(customFrom);
+              setAppliedTo(customTo);
+              setPage(1);
+            }}
+          >
+            Apply
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8"
+            onClick={() => {
+              setCustomFrom("");
+              setCustomTo("");
+              setAppliedFrom("");
+              setAppliedTo("");
+              setDateRange("today");
+              setPage(1);
+            }}
+          >
+            Reset
+          </Button>
+        </div>
+      )}
+
+      {/* Board / List / Analytics */}
       {pipelines.length === 0 ? (
         <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-border py-20">
           <GitBranch className="h-12 w-12 text-muted-foreground" />
@@ -415,14 +856,310 @@ export default function PipelinesPage() {
         </div>
       ) : (
         <>
-          <PipelineAnalytics stages={stages} deals={deals} />
-          <PipelineBoard
-            stages={stages}
-            deals={deals}
-            onDealMoved={handleDealMoved}
-            onAddDeal={handleAddDeal}
-            onEditDeal={handleEditDeal}
-          />
+          {/* Clickable Lead Summary Cards */}
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+            {(
+              [
+                {
+                  key: "all",
+                  label: "Total Leads",
+                  count: summary.total,
+                  Icon: Users,
+                  tone: "text-foreground",
+                  activeRing: "ring-2 ring-primary",
+                },
+                {
+                  key: "hot",
+                  label: "Hot Leads",
+                  count: summary.hot,
+                  Icon: Flame,
+                  tone: "text-red-500",
+                  activeRing: "ring-2 ring-red-500",
+                },
+                {
+                  key: "warm",
+                  label: "Warm Leads",
+                  count: summary.warm,
+                  Icon: Sun,
+                  tone: "text-amber-500",
+                  activeRing: "ring-2 ring-amber-500",
+                },
+                {
+                  key: "cold",
+                  label: "Cold Leads",
+                  count: summary.cold,
+                  Icon: Snowflake,
+                  tone: "text-blue-500",
+                  activeRing: "ring-2 ring-blue-500",
+                },
+                {
+                  key: "unclassified",
+                  label: "Unclassified",
+                  count: summary.unclassified,
+                  Icon: HelpCircle,
+                  tone: "text-muted-foreground",
+                  activeRing: "ring-2 ring-muted-foreground",
+                },
+              ] as const
+            ).map((card) => {
+              const isSelected =
+                card.key === "all"
+                  ? temperatureFilter === "all" && quickView !== "hot" && quickView !== "warm" && quickView !== "cold" && quickView !== "unclassified"
+                  : temperatureFilter === card.key || quickView === card.key;
+              return (
+                <button
+                  key={card.key}
+                  type="button"
+                  onClick={() => {
+                    if (card.key === "all") {
+                      setTemperatureFilter("all");
+                      if (
+                        quickView === "hot" ||
+                        quickView === "warm" ||
+                        quickView === "cold" ||
+                        quickView === "unclassified"
+                      ) {
+                        setQuickView("none");
+                      }
+                    } else {
+                      setTemperatureFilter((prev) =>
+                        prev === card.key ? "all" : card.key,
+                      );
+                    }
+                    setPage(1);
+                  }}
+                  className={`rounded-xl border border-border bg-card p-3.5 text-left transition-all hover:bg-muted/40 cursor-pointer ${
+                    isSelected ? card.activeRing : ""
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs text-muted-foreground">
+                    <span>{card.label}</span>
+                    <card.Icon className={`size-4 ${card.tone}`} />
+                  </div>
+                  <p className="mt-1.5 text-2xl font-bold tabular-nums text-foreground">
+                    {card.count}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Quick Views + Filters + View Switcher */}
+          <div className="space-y-3 rounded-xl border border-border bg-card/60 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: "none", label: "Current Range" },
+                    { id: "all_active_leads", label: "All Active Leads" },
+                    { id: "todays_new_leads", label: "Today's New Leads" },
+                    { id: "followup_due_today", label: "Follow-up Due Today" },
+                    { id: "overdue_followup", label: "Overdue Follow-ups" },
+                    { id: "unassigned", label: "Unassigned" },
+                    { id: "won", label: "Won Deals" },
+                    { id: "lost", label: "Lost Deals" },
+                  ] as const
+                ).map((qv) => (
+                  <button
+                    key={qv.id}
+                    type="button"
+                    onClick={() => {
+                      setQuickView(qv.id);
+                      setPage(1);
+                    }}
+                    className={`rounded-full px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      quickView === qv.id
+                        ? "bg-primary text-primary-foreground"
+                        : "bg-muted text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {qv.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* View Switcher */}
+              <div className="inline-flex rounded-lg border border-border bg-muted/40 p-0.5">
+                {(
+                  [
+                    { id: "board", label: "Board", Icon: LayoutGrid },
+                    { id: "list", label: "List", Icon: List },
+                    { id: "followups", label: "Follow-ups", Icon: HelpCircle },
+                    { id: "analytics", label: "Analytics", Icon: BarChart2 },
+                  ] as const
+                ).map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => setViewMode(v.id)}
+                    className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      viewMode === v.id
+                        ? "bg-card text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    <v.Icon className="size-3.5" />
+                    {v.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
+                <Input
+                  value={searchQuery}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder="Search lead name, phone, deal title, or reason..."
+                  className="h-8 pl-8 text-xs bg-background"
+                />
+              </div>
+
+              <Select
+                value={stageFilter}
+                onValueChange={(v) => {
+                  setStageFilter(v ?? "all");
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="h-8 w-[150px] text-xs bg-background">
+                  <SelectValue placeholder="All Stages" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Stages</SelectItem>
+                  {stages.map((s) => (
+                    <SelectItem key={s.id} value={s.id}>
+                      {s.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={assignedFilter}
+                onValueChange={(v) => {
+                  setAssignedFilter(v ?? "all");
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="h-8 w-[150px] text-xs bg-background">
+                  <SelectValue placeholder="All Agents" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Agents</SelectItem>
+                  <SelectItem value="unassigned">Unassigned</SelectItem>
+                  {profiles.map((p) => (
+                    <SelectItem key={p.user_id} value={p.user_id}>
+                      {p.full_name || p.email || p.user_id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+
+              <Select
+                value={sourceFilter}
+                onValueChange={(v) => {
+                  setSourceFilter(v ?? "all");
+                  setPage(1);
+                }}
+              >
+                <SelectTrigger className="h-8 w-[135px] text-xs bg-background">
+                  <SelectValue placeholder="All Sources" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Sources</SelectItem>
+                  <SelectItem value="whatsapp">WhatsApp</SelectItem>
+                  <SelectItem value="manual">Manual</SelectItem>
+                  <SelectItem value="flow">Flow</SelectItem>
+                  <SelectItem value="automation">Automation</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          {leadsError && (
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-500">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertCircle className="size-4" />
+                {leadsError}
+              </span>
+              <Button type="button" size="sm" variant="outline" onClick={refreshDeals}>
+                Retry
+              </Button>
+            </div>
+          )}
+
+          {leadsLoading && deals.length === 0 ? (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              {[1, 2, 3, 4, 5].map((i) => (
+                <div key={i} className="h-72 animate-pulse rounded-xl bg-muted/50" />
+              ))}
+            </div>
+          ) : viewMode === "board" ? (
+            <>
+              <PipelineAnalytics stages={stages} deals={deals} analytics={analytics} />
+              <PipelineBoard
+                stages={stages}
+                deals={deals}
+                onDealMoved={handleDealMoved}
+                onAddDeal={handleAddDeal}
+                onEditDeal={(d) => {
+                  setInsightsDeal(d);
+                  setInsightsOpen(true);
+                }}
+              />
+            </>
+          ) : viewMode === "list" ? (
+            <PipelineListView
+              deals={deals}
+              stages={stages}
+              totalCount={totalCount}
+              page={page}
+              pageSize={pageSize}
+              sortBy={sortBy}
+              sortDir={sortDir}
+              onSortChange={(col) => {
+                if (sortBy === col) {
+                  setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+                } else {
+                  setSortBy(col);
+                  setSortDir("desc");
+                }
+                setPage(1);
+              }}
+              onPageChange={setPage}
+              onSelectDeal={(d) => {
+                setInsightsDeal(d);
+                setInsightsOpen(true);
+              }}
+              onEditDeal={handleEditDeal}
+              canWrite={canCreateDeals}
+            />
+          ) : viewMode === "followups" ? (
+            <FollowupsView
+              timeZone={intelSettings?.timezone}
+              profiles={profiles}
+              canEdit={canCreateDeals}
+              onOpenDealInsights={handleOpenDealInsights}
+            />
+          ) : (
+            <PipelineAnalytics
+              stages={stages}
+              deals={deals}
+              analytics={analytics}
+              intelligence={salesIntelligence}
+              intelligenceLoading={intelligenceLoading}
+              compareEnabled={compareEnabled}
+              onToggleCompare={setCompareEnabled}
+              onExportCsv={handleExportCsv}
+              onOpenDealInsights={handleOpenDealInsights}
+              showDetailed
+            />
+          )}
         </>
       )}
 
@@ -491,6 +1228,55 @@ export default function PipelinesPage() {
         stages={stages}
         defaultStageId={defaultStageId}
         onSaved={refreshDeals}
+      />
+
+      {/* Lead Insights Drawer */}
+      <LeadInsightsDrawer
+        deal={insightsDeal}
+        stages={stages}
+        open={insightsOpen}
+        onOpenChange={setInsightsOpen}
+        onDealUpdated={(updated) => {
+          setInsightsDeal(updated);
+          refreshDeals();
+        }}
+        onEditDeal={(d) => {
+          setInsightsOpen(false);
+          handleEditDeal(d);
+        }}
+        canWrite={canCreateDeals}
+      />
+
+      {/* Lead Intelligence Settings Dialog */}
+      <LeadIntelligenceSettingsDialog
+        open={intelSettingsOpen}
+        onOpenChange={setIntelSettingsOpen}
+        settings={intelSettings}
+        pipelines={pipelines}
+        stages={stages}
+        canEdit={canEditSettings}
+        onSaved={(next) => {
+          setIntelSettings(next);
+          refreshDeals();
+        }}
+      />
+
+      {/* Classification Rules & Simulator Dialog */}
+      <ClassificationRulesDialog
+        open={rulesOpen}
+        onOpenChange={setRulesOpen}
+        pipelineId={selectedPipelineId}
+        stages={stages}
+        canEdit={canEditSettings}
+      />
+
+      {/* Analyze Existing Leads Dialog */}
+      <AnalyzeExistingLeadsDialog
+        open={analyzeBatchOpen}
+        onOpenChange={setAnalyzeBatchOpen}
+        pipelineId={selectedPipelineId}
+        timeZone={intelSettings?.timezone}
+        onCompleted={() => refreshDeals()}
       />
     </div>
   );

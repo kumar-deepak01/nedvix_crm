@@ -6,7 +6,17 @@ import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { notificationsAccountFilter } from "@/lib/notifications/unread-count";
 import type { Notification } from "@/types";
-import { Bell, CheckCheck, Loader2, UserPlus } from "lucide-react";
+import {
+  AlertTriangle,
+  Bell,
+  CalendarX,
+  CheckCheck,
+  Clock,
+  Flame,
+  Loader2,
+  RotateCcw,
+  UserPlus,
+} from "lucide-react";
 import { formatDistanceToNow } from "date-fns";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -19,6 +29,12 @@ import { notificationText } from "@/lib/notifications/notification-text";
 // (conversation_assigned) but this keeps future types a one-line add.
 const TYPE_ICON: Record<Notification["type"], typeof Bell> = {
   conversation_assigned: UserPlus,
+  unassigned_lead: Bell,
+  lead_hot: Flame,
+  lead_followup_due: Clock,
+  lead_followup_overdue: AlertTriangle,
+  lead_reengaged: RotateCcw,
+  lead_no_show: CalendarX,
 };
 
 export default function NotificationsPage() {
