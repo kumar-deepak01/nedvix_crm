@@ -41,3 +41,20 @@ function truncate(text: string, max: number): string {
   if (collapsed.length <= max) return collapsed
   return `${collapsed.slice(0, max - 1).trimEnd()}…`
 }
+
+const HUMAN_OR_COMPLAINT_RE =
+  /\b(?:human|agent|person|representative|manager|supervisor|support|staff|operator|talk to someone|speak to someone|call me|complaint|refund|angry|upset|frustrated|broken|scam|fraud)\b/i
+
+const ORDINARY_DEFERRAL_OR_ACK_RE =
+  /^(?:(?:yes|yeah|yep|yup|no|nope|ok|okay|sure|fine|alright|haan|ji|nahi)\b[\s,.-]*)?(?:but\s+)?(?:not\s+today|not\s+now|not\s+right\s+now|later|maybe\s+later|some\s+other\s+day|another\s+day|tomorrow|next\s+week|next\s+month|after\s+some\s+time|will\s+let\s+you\s+know|i'?ll\s+let\s+you\s+know|baad\s+mein|kal|abhi\s+nahi)[.!?,\s]*$/i
+
+/**
+ * Returns true when a customer message is an ordinary scheduling deferral or
+ * acknowledgement (e.g. "Yes but not today.") with no request for human
+ * assistance or complaint — used to guard against premature AI handoffs.
+ */
+export function isOrdinaryDeferralOrAck(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || HUMAN_OR_COMPLAINT_RE.test(trimmed)) return false
+  return ORDINARY_DEFERRAL_OR_ACK_RE.test(trimmed)
+}
