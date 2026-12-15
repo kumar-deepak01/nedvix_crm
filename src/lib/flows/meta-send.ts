@@ -76,6 +76,10 @@ interface SendTextEngineArgs {
    *  badges it as an AI reply. Only the auto-reply bot sets this;
    *  deterministic Flow/automation sends leave it false. */
   aiGenerated?: boolean
+  /** Request-scoped verified credentials/contact from the same inbound
+   *  webhook invocation to avoid redundant DB queries & decryptions. */
+  preloadedCreds?: { phoneNumberId: string; accessToken: string }
+  preloadedContact?: { id: string; phone: string | null; wa_user_id: string | null }
 }
 
 /**
@@ -95,18 +99,22 @@ export async function engineSendText(
 ): Promise<{ whatsapp_message_id: string; skipped?: boolean }> {
   const db = supabaseAdmin()
 
-  const { data: contact, error: contactErr } = await db
-    .from('contacts')
-    .select('id, phone, wa_user_id')
-    .eq('id', args.contactId)
-    .eq('account_id', args.accountId)
-    .maybeSingle()
-  if (contactErr || !contact) {
-    throw new Error(t('send.contactNotFound'))
+  let contact = args.preloadedContact ?? null
+  if (!contact) {
+    const { data: fetchedContact, error: contactErr } = await db
+      .from('contacts')
+      .select('id, phone, wa_user_id')
+      .eq('id', args.contactId)
+      .eq('account_id', args.accountId)
+      .maybeSingle()
+    if (contactErr || !fetchedContact) {
+      throw new Error(t('send.contactNotFound'))
+    }
+    contact = fetchedContact
   }
 
   // Same for the conversation the message lands in — see
-  // conversation-scope.ts (GHSA-m4fx-g6pr-hrw8).
+  // conversation-scope.ts (GHSA-m4fx-g6pr-hrw8). Always enforced.
   await assertConversationInAccount(db, args.conversationId, args.accountId)
 
   // Phone number, or the business-scoped user ID when Meta has never
@@ -121,17 +129,22 @@ export async function engineSendText(
 
   let phoneNumberId: string
   let accessToken: string
-  try {
-    ;({ phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-      db,
-      args.accountId,
-    ))
-  } catch (err) {
-    if (err instanceof Error && err.message === WHATSAPP_SEND_NOT_CONFIGURED) {
-      console.warn('[flows] skipped send: WHATSAPP_SEND_NOT_CONFIGURED')
-      return { whatsapp_message_id: '', skipped: true }
+  if (args.preloadedCreds) {
+    phoneNumberId = args.preloadedCreds.phoneNumberId
+    accessToken = args.preloadedCreds.accessToken
+  } else {
+    try {
+      ;({ phoneNumberId, accessToken } = await loadAccountMetaCredentials(
+        db,
+        args.accountId,
+      ))
+    } catch (err) {
+      if (err instanceof Error && err.message === WHATSAPP_SEND_NOT_CONFIGURED) {
+        console.warn('[flows] skipped send: WHATSAPP_SEND_NOT_CONFIGURED')
+        return { whatsapp_message_id: '', skipped: true }
+      }
+      throw err
     }
-    throw err
   }
 
   const attempt = async (phone: string): Promise<string> => {

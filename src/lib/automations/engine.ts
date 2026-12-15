@@ -149,6 +149,99 @@ export async function runAutomationsForTrigger(input: DispatchInput): Promise<vo
   }
 }
 
+export async function runAutomationsForTriggersBatch(
+  input: Omit<DispatchInput, 'triggerType'> & {
+    triggerTypes: AutomationTriggerType[]
+    skipOwnershipCheck?: boolean
+  },
+): Promise<{ hasActiveAutoResponders: boolean }> {
+  try {
+    if (input.triggerTypes.length === 0) {
+      return { hasActiveAutoResponders: false }
+    }
+    const db = supabaseAdmin()
+
+    if (!input.skipOwnershipCheck) {
+      const checks: Promise<boolean>[] = []
+      if (input.contactId) {
+        checks.push(
+          Promise.resolve(
+            db
+              .from('contacts')
+              .select('id')
+              .eq('id', input.contactId)
+              .eq('account_id', input.accountId)
+              .maybeSingle(),
+          ).then(({ data, error }) => !error && Boolean(data)),
+        )
+      }
+      if (input.context?.conversation_id) {
+        checks.push(
+          Promise.resolve(
+            db
+              .from('conversations')
+              .select('id')
+              .eq('id', input.context.conversation_id)
+              .eq('account_id', input.accountId)
+              .maybeSingle(),
+          ).then(({ data, error }) => !error && Boolean(data)),
+        )
+      }
+      if (checks.length > 0) {
+        const results = await Promise.all(checks)
+        if (results.some((ok) => !ok)) {
+          return { hasActiveAutoResponders: false }
+        }
+      }
+    }
+
+    const { data: automations, error } = await db
+      .from('automations')
+      .select('*')
+      .eq('account_id', input.accountId)
+      .in('trigger_type', input.triggerTypes)
+      .eq('is_active', true)
+
+    if (error) {
+      console.error('[automations] batch fetch failed:', error)
+      return { hasActiveAutoResponders: false }
+    }
+
+    const rows = (automations ?? []) as Automation[]
+    const hasActiveAutoResponders = rows.some(
+      (a) =>
+        a.trigger_type === 'new_message_received' ||
+        a.trigger_type === 'keyword_match',
+    )
+
+    if (rows.length === 0) {
+      return { hasActiveAutoResponders: false }
+    }
+
+    for (const triggerType of input.triggerTypes) {
+      const matching = rows.filter((a) => a.trigger_type === triggerType)
+      for (const automation of matching) {
+        if (!triggerMatches(automation, input.context)) continue
+        try {
+          await executeAutomation(automation, {
+            accountId: input.accountId,
+            triggerType,
+            contactId: input.contactId,
+            context: input.context,
+          })
+        } catch (err) {
+          console.error('[automations] execute failed:', automation.id, err)
+        }
+      }
+    }
+
+    return { hasActiveAutoResponders }
+  } catch (err) {
+    console.error('[automations] batch dispatch failed:', err)
+    return { hasActiveAutoResponders: false }
+  }
+}
+
 /**
  * Resume a run that was parked at a wait step. Called from the cron
  * endpoint after it grabs a due `automation_pending_executions` row.

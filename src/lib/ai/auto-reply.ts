@@ -16,6 +16,8 @@ import {
   WHATSAPP_SEND_NOT_CONFIGURED,
 } from '@/lib/whatsapp/require-token'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
+import type { PerfTracker } from '@/lib/whatsapp/perf'
+import type { AiConfig } from './types'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 import { formatContactAppointmentsForAi } from '@/lib/calendar/notifications'
 
@@ -31,6 +33,13 @@ interface DispatchArgs {
    *  a typing indicator (which also marks it read) is shown while the
    *  reply is generated. Optional so older callers keep working. */
   inboundMessageId?: string
+  /** Request-scoped preloaded values from the inbound webhook to avoid
+   *  redundant DB queries and decryptions. */
+  preloadedConfig?: AiConfig | null
+  hasActiveAutoResponders?: boolean
+  preloadedWaCreds?: { phoneNumberId: string; accessToken: string } | null
+  preloadedContact?: { id: string; phone: string | null; wa_user_id: string | null }
+  perf?: PerfTracker
 }
 
 /**
@@ -61,36 +70,81 @@ export async function dispatchInboundToAiReply(
     contactId,
     configOwnerUserId,
     inboundMessageId,
+    preloadedConfig,
+    hasActiveAutoResponders,
+    preloadedWaCreds,
+    preloadedContact,
+    perf,
   } = args
 
   try {
     const db = supabaseAdmin()
+    let typingPromise: Promise<void> = Promise.resolve()
 
-    const config = await loadAiConfig(db, accountId)
+    try {
+      // Run independent eligibility checks & conversation history fetch in
+    // parallel instead of 5 sequential round-trips.
+    const [config, hasAutoResponders, convRes, waCreds, messages] =
+      await (perf
+        ? perf.measure('ai.eligibility_and_context', () =>
+            Promise.all([
+              preloadedConfig !== undefined
+                ? Promise.resolve(preloadedConfig)
+                : loadAiConfig(db, accountId),
+              hasActiveAutoResponders !== undefined
+                ? Promise.resolve(hasActiveAutoResponders)
+                : db
+                    .from('automations')
+                    .select('id')
+                    .eq('account_id', accountId)
+                    .eq('is_active', true)
+                    .in('trigger_type', ['new_message_received', 'keyword_match'])
+                    .limit(1)
+                    .then(({ data }) => Boolean(data && data.length > 0)),
+              db
+                .from('conversations')
+                .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count')
+                .eq('id', conversationId)
+                .maybeSingle(),
+              preloadedWaCreds !== undefined
+                ? Promise.resolve(preloadedWaCreds)
+                : requireWorkspaceWhatsAppToken(accountId, db, {
+                    requirePhoneNumberId: true,
+                  }),
+              buildConversationContext(db, conversationId),
+            ]),
+          )
+        : Promise.all([
+            preloadedConfig !== undefined
+              ? Promise.resolve(preloadedConfig)
+              : loadAiConfig(db, accountId),
+            hasActiveAutoResponders !== undefined
+              ? Promise.resolve(hasActiveAutoResponders)
+              : db
+                  .from('automations')
+                  .select('id')
+                  .eq('account_id', accountId)
+                  .eq('is_active', true)
+                  .in('trigger_type', ['new_message_received', 'keyword_match'])
+                  .limit(1)
+                  .then(({ data }) => Boolean(data && data.length > 0)),
+            db
+              .from('conversations')
+              .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count')
+              .eq('id', conversationId)
+              .maybeSingle(),
+            preloadedWaCreds !== undefined
+              ? Promise.resolve(preloadedWaCreds)
+              : requireWorkspaceWhatsAppToken(accountId, db, {
+                  requirePhoneNumberId: true,
+                }),
+            buildConversationContext(db, conversationId),
+          ]))
+
     if (!config || !config.autoReplyEnabled) return
+    if (hasAutoResponders) return
 
-    // Deterministic, user-configured responders win over the LLM — the
-    // caller already excludes messages a Flow consumed. Message-level
-    // automations (`new_message_received` / `keyword_match`) are
-    // dispatched independently for this same inbound and may send their
-    // own reply, so if the account has any active one we stand down to
-    // avoid double-texting the customer. (Relationship triggers like
-    // `first_inbound_message` don't count — they're not per-message
-    // auto-responders.)
-    const { data: autoResponders } = await db
-      .from('automations')
-      .select('id')
-      .eq('account_id', accountId)
-      .eq('is_active', true)
-      .in('trigger_type', ['new_message_received', 'keyword_match'])
-      .limit(1)
-    if (autoResponders && autoResponders.length > 0) return
-
-    const { data: conv, error: convErr } = await db
-      .from('conversations')
-      .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count')
-      .eq('id', conversationId)
-      .maybeSingle()
+    const { data: conv, error: convErr } = convRes
     if (convErr || !conv) return
     if (conv.assigned_agent_id) return // a human owns this thread
     if (conv.ai_autoreply_disabled) return // handed off / turned off here
@@ -100,15 +154,11 @@ export async function dispatchInboundToAiReply(
 
     // Skip before spending LLM tokens or consuming a reply-cap slot when
     // the workspace is in receive-only mode (no access token).
-    const waCreds = await requireWorkspaceWhatsAppToken(accountId, db, {
-      requirePhoneNumberId: true,
-    })
     if (!waCreds) {
       console.warn(`[ai auto-reply] skipped: ${WHATSAPP_SEND_NOT_CONFIGURED}`)
       return
     }
 
-    const messages = await buildConversationContext(db, conversationId)
     if (messages.length === 0) return
 
     // Account-wide throttle on the shared BYO key. The per-conversation
@@ -128,28 +178,41 @@ export async function dispatchInboundToAiReply(
     }
 
     // Every gate has passed — we're committed to attempting a reply, so
-    // show the customer "typing…" (and mark their message read) while the
-    // retrieval + LLM round trips run. Meta clears the indicator after
-    // 25 s or when our reply lands, whichever is first, so there's
-    // nothing to undo on the handoff / no-text path. Strictly
-    // best-effort: a failed indicator must never cost us the reply.
-    if (inboundMessageId) {
-      await showTypingIndicator(db, accountId, inboundMessageId)
-    }
+    // start the typing indicator concurrently without blocking context
+    // preparation or AI generation; awaited in `finally` before exit.
+    typingPromise = inboundMessageId
+      ? showTypingIndicator(
+          db,
+          accountId,
+          inboundMessageId,
+          preloadedWaCreds ?? undefined,
+          perf,
+        )
+      : Promise.resolve()
 
-    // Ground the reply in the account's knowledge base (best-effort).
-    const knowledge = await retrieveKnowledge(
-      db,
-      accountId,
-      config,
-      latestUserMessage(messages),
-    )
+    const knowledgePromise = (
+      perf
+        ? perf.measure('ai.knowledge', () =>
+            retrieveKnowledge(db, accountId, config, latestUserMessage(messages)),
+          )
+        : retrieveKnowledge(db, accountId, config, latestUserMessage(messages))
+    ).catch((err) => {
+      console.warn('[ai auto-reply] knowledge retrieval failed (continuing):', err)
+      return [] as string[]
+    })
 
-    const appointmentContext = await formatContactAppointmentsForAi(
-      db,
-      accountId,
-      contactId,
+    const appointmentPromise = (
+      perf
+        ? perf.measure('ai.calendar_appointments', () =>
+            formatContactAppointmentsForAi(db, accountId, contactId),
+          )
+        : formatContactAppointmentsForAi(db, accountId, contactId)
     ).catch(() => null)
+
+    const [knowledge, appointmentContext] = await Promise.all([
+      knowledgePromise,
+      appointmentPromise,
+    ])
 
     const combinedKnowledge = appointmentContext
       ? [...(knowledge ?? []), appointmentContext]
@@ -161,11 +224,19 @@ export async function dispatchInboundToAiReply(
       knowledge: combinedKnowledge,
     })
 
-    const { text, handoff, usage } = await generateReply({
-      config,
-      systemPrompt,
-      messages,
-    })
+    const { text, handoff, usage } = await (perf
+      ? perf.measure('ai.generate_reply', () =>
+          generateReply({
+            config,
+            systemPrompt,
+            messages,
+          }),
+        )
+      : generateReply({
+          config,
+          systemPrompt,
+          messages,
+        }))
 
     // Record token spend on the account's BYO key. Fire-and-forget so it
     // never adds latency to the customer-facing send: `logAiUsage`
@@ -238,14 +309,22 @@ export async function dispatchInboundToAiReply(
     }
     if (claimed !== true) return
 
-    await engineSendText({
+    const sendArgs = {
       accountId,
       userId: configOwnerUserId,
       conversationId,
       contactId,
       text,
       aiGenerated: true,
-    })
+      ...(preloadedWaCreds ? { preloadedCreds: preloadedWaCreds } : {}),
+      ...(preloadedContact ? { preloadedContact } : {}),
+    }
+    await (perf
+      ? perf.measure('ai.outbound_send', () => engineSendText(sendArgs))
+      : engineSendText(sendArgs))
+    } finally {
+      await typingPromise
+    }
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)
   }
@@ -276,17 +355,20 @@ async function showTypingIndicator(
   db: ReturnType<typeof supabaseAdmin>,
   accountId: string,
   inboundMessageId: string,
+  preloadedCreds?: { phoneNumberId: string; accessToken: string },
+  perf?: PerfTracker,
 ): Promise<void> {
   try {
-    const { phoneNumberId, accessToken } = await loadAccountMetaCredentials(
-      db,
-      accountId,
-    )
-    await sendTypingIndicator({
-      phoneNumberId,
-      accessToken,
-      messageId: inboundMessageId,
-    })
+    const { phoneNumberId, accessToken } = preloadedCreds
+      ? preloadedCreds
+      : await loadAccountMetaCredentials(db, accountId)
+    const call = () =>
+      sendTypingIndicator({
+        phoneNumberId,
+        accessToken,
+        messageId: inboundMessageId,
+      })
+    await (perf ? perf.measure('ai.typing_indicator', call) : call())
   } catch (err) {
     console.warn('[ai auto-reply] typing indicator failed (continuing):', err)
   }

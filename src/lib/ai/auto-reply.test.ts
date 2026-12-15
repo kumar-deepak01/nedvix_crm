@@ -366,3 +366,50 @@ describe('dispatchInboundToAiReply — handoff', () => {
     expect(assign?.isNull).toEqual(['assigned_agent_id'])
   })
 })
+
+describe('dispatchInboundToAiReply — request-scoped context reuse', () => {
+  it('reuses preloadedConfig, preloadedWaCreds, and preloadedContact without redundant lookups', async () => {
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      preloadedConfig: aiConfig(),
+      hasActiveAutoResponders: false,
+      preloadedWaCreds: { phoneNumberId: 'pn-pre', accessToken: 'tok-pre' },
+      preloadedContact: { id: 'contact-1', phone: '15550001111', wa_user_id: null },
+    })
+
+    expect(h.loadAiConfig).not.toHaveBeenCalled()
+    expect(h.requireWorkspaceWhatsAppToken).not.toHaveBeenCalled()
+    expect(h.loadAccountMetaCredentials).not.toHaveBeenCalled()
+    expect(h.sendTypingIndicator).toHaveBeenCalledWith({
+      phoneNumberId: 'pn-pre',
+      accessToken: 'tok-pre',
+      messageId: 'wamid.inbound-1',
+    })
+    expect(h.engineSendText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        preloadedCreds: { phoneNumberId: 'pn-pre', accessToken: 'tok-pre' },
+        preloadedContact: { id: 'contact-1', phone: '15550001111', wa_user_id: null },
+      }),
+    )
+  })
+
+  it('does not block generateReply while sendTypingIndicator is still pending', async () => {
+    let resolveTyping!: () => void
+    const typingPending = new Promise<void>((res) => {
+      resolveTyping = res
+    })
+    h.sendTypingIndicator.mockReturnValue(typingPending)
+
+    let generateCalled = false
+    h.generateReply.mockImplementation(async () => {
+      generateCalled = true
+      // Typing indicator is still unresolved, yet generateReply already started.
+      resolveTyping()
+      return { text: 'Fast reply!', handoff: false }
+    })
+
+    await dispatchInboundToAiReply(ARGS)
+    expect(generateCalled).toBe(true)
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+  })
+})

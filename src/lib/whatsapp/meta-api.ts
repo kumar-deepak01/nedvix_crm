@@ -902,6 +902,29 @@ export interface SendTypingIndicatorArgs {
  * no message id. Callers should treat it as best-effort: a failure here
  * must never block the reply that follows.
  */
+export async function markMessageAsRead(
+  args: SendTypingIndicatorArgs
+): Promise<void> {
+  const { phoneNumberId, accessToken, messageId } = args
+  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      messaging_product: 'whatsapp',
+      status: 'read',
+      message_id: messageId,
+    }),
+    signal: AbortSignal.timeout(8_000),
+  })
+  if (!response.ok) {
+    await throwMetaError(response, `Meta API error: ${response.status}`)
+  }
+}
+
 export async function sendTypingIndicator(
   args: SendTypingIndicatorArgs
 ): Promise<void> {
@@ -919,6 +942,7 @@ export async function sendTypingIndicator(
       message_id: messageId,
       typing_indicator: { type: 'text' },
     }),
+    signal: AbortSignal.timeout(8_000),
   })
   if (!response.ok) {
     await throwMetaError(response, `Meta API error: ${response.status}`)

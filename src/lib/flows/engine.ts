@@ -348,12 +348,25 @@ async function isDuplicateInbound(
   return (count ?? 0) > 0;
 }
 
-async function findEntryFlow(
+async function loadActiveAccountFlows(
   db: AdminClient,
   accountId: string,
+): Promise<FlowRow[]> {
+  const { data: flows, error } = await db
+    .from("flows")
+    .select("*")
+    .eq("account_id", accountId)
+    .eq("status", "active")
+    .order("created_at", { ascending: true });
+  if (error || !flows) return [];
+  return flows as FlowRow[];
+}
+
+function matchEntryFlow(
+  flows: FlowRow[],
   message: ParsedInbound,
   isFirstInbound: boolean,
-): Promise<FlowRow | null> {
+): FlowRow | null {
   // A tap used to be rejected outright here, on the reasoning that
   // interactive replies are responses to existing prompts. That holds
   // only while a prompt is outstanding — and this function runs solely
@@ -364,19 +377,7 @@ async function findEntryFlow(
   // by hand worked, which is the tell — same words, different envelope.
   const candidates = entryTriggerTexts(message);
 
-  // Pull all active flows for this account. Active set is bounded
-  // (the builder discourages double-trigger overlap; partial index
-  // makes the lookup index-supported).
-  const { data: flows, error } = await db
-    .from("flows")
-    .select("*")
-    .eq("account_id", accountId)
-    .eq("status", "active")
-    .order("created_at", { ascending: true });
-  if (error || !flows) return null;
-
-  const typed = flows as FlowRow[];
-  for (const flow of typed) {
+  for (const flow of flows) {
     if (flow.trigger_type === "keyword") {
       const cfg = flow.trigger_config as KeywordTriggerConfig;
       if (candidates.some((text) => matchesKeywordTrigger(text, cfg))) {
@@ -394,6 +395,16 @@ async function findEntryFlow(
     // 'manual' triggers do not auto-start from inbound messages.
   }
   return null;
+}
+
+async function findEntryFlow(
+  db: AdminClient,
+  accountId: string,
+  message: ParsedInbound,
+  isFirstInbound: boolean,
+): Promise<FlowRow | null> {
+  const flows = await loadActiveAccountFlows(db, accountId);
+  return matchEntryFlow(flows, message, isFirstInbound);
 }
 
 // ============================================================
@@ -1038,11 +1049,12 @@ export async function dispatchInboundToFlows(
   const db = supabaseAdmin();
   let ownedRunId: string | null = null;
   try {
-    const activeRun = await loadActiveRunForContact(
-      db,
-      input.accountId,
-      input.contactId,
-    );
+    // Fetch active run for this contact AND active account flows in parallel
+    // to eliminate a sequential DB round-trip on the common "no active run" path.
+    const [activeRun, activeFlows] = await Promise.all([
+      loadActiveRunForContact(db, input.accountId, input.contactId),
+      loadActiveAccountFlows(db, input.accountId),
+    ]);
 
     // Idempotency — only matters if there's already a run for this
     // contact. For new runs, the partial unique index catches duplicate
@@ -1088,10 +1100,9 @@ export async function dispatchInboundToFlows(
       ownedRunId = null;
     }
 
-    // No active run → look for a flow whose entry trigger matches.
-    const flow = await findEntryFlow(
-      db,
-      input.accountId,
+    // No active run → match against preloaded active flows.
+    const flow = matchEntryFlow(
+      activeFlows,
       input.message,
       input.isFirstInboundMessage,
     );

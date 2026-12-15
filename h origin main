@@ -1,0 +1,17 @@
+ src/app/api/calendar/notifications/route.ts        |   4 [32m+[m
+ .../calendar/contact-appointments-panel.tsx        |   2 [32m+[m[31m-[m
+ .../calendar/contact-schedule-fields.tsx           | 105 [32m++++++++++[m[31m------[m
+ src/components/calendar/event-detail-sheet.tsx     |   2 [32m+[m[31m-[m
+ src/components/calendar/event-form-dialog.tsx      |  37 [32m+++[m[31m---[m
+ src/components/calendar/time-12h-picker.tsx        | 105 [32m++++++++++++++++[m
+ src/components/contacts/contact-detail-view.tsx    |   8 [32m++[m
+ src/components/contacts/contact-form.tsx           |  10 [32m+[m[31m-[m
+ .../appointment-notifications-settings.tsx         |  49 [32m++++++[m[31m--[m
+ src/lib/calendar/booking-and-notifications.test.ts | 134 [32m+++++++++++++++++++++[m
+ src/lib/calendar/notifications.ts                  |  79 [32m+++++++++++[m[31m-[m
+ src/lib/calendar/service.ts                        |  16 [32m++[m[31m-[m
+ src/lib/calendar/validation.test.ts                |  45 [32m+++++++[m
+ src/lib/calendar/validation.ts                     |  61 [32m++++++++++[m
+ ..._calendar_meeting_link_and_default_template.sql |  60 [32m+++++++++[m
+ ..._meeting_link_and_default_template.rollback.sql |   6 [32m+[m
+ 16 files changed, 648 insertions(+), 75 deletions(-)

@@ -265,6 +265,7 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   getMediaUrl: vi.fn(),
   downloadMedia: vi.fn(),
+  markMessageAsRead: vi.fn(async () => {}),
 }))
 vi.mock('@/lib/contacts/dedupe', () => ({
   findExistingContact: vi.fn(async () => ({
@@ -288,6 +289,22 @@ vi.mock('@/lib/whatsapp/template-webhook', () => ({
 }))
 vi.mock('@/lib/automations/engine', () => ({
   runAutomationsForTrigger: h.runAutomationsForTrigger,
+  runAutomationsForTriggersBatch: async (input: {
+    accountId: string
+    triggerTypes: string[]
+    contactId?: string | null
+    context?: Record<string, unknown>
+  }) => {
+    for (const triggerType of input.triggerTypes) {
+      await h.runAutomationsForTrigger({
+        accountId: input.accountId,
+        triggerType,
+        contactId: input.contactId,
+        context: input.context,
+      })
+    }
+    return { hasActiveAutoResponders: false }
+  },
   resumeAwaitingReply: h.resumeAwaitingReply,
 }))
 vi.mock('@/lib/flows/engine', () => ({
