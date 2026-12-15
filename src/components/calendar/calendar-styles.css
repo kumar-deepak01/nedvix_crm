@@ -1,0 +1,40 @@
+/* FullCalendar v7 Pulse Theme + NEDVIX CRM Light/Dark Variable Mapping */
+.nedvix-calendar .fc {
+  --fc-pulse-primary: var(--primary);
+  --fc-pulse-primary-over: var(--primary);
+  --fc-pulse-primary-down: var(--primary);
+  --fc-pulse-primary-foreground: var(--primary-foreground);
+
+  --fc-pulse-background: var(--card);
+  --fc-pulse-faint: color-mix(in oklch, var(--muted) 45%, transparent);
+  --fc-pulse-muted: var(--muted);
+  --fc-pulse-strong: color-mix(in oklch, var(--muted) 85%, var(--foreground) 15%);
+  --fc-pulse-stronger: color-mix(in oklch, var(--muted) 75%, var(--foreground) 25%);
+
+  --fc-pulse-foreground: var(--foreground);
+  --fc-pulse-faint-foreground: var(--muted-foreground);
+  --fc-pulse-muted-foreground: var(--muted-foreground);
+
+  --fc-pulse-border: var(--border);
+  --fc-pulse-strong-border: var(--border);
+
+  --fc-pulse-event: var(--primary);
+  --fc-pulse-event-contrast: var(--primary-foreground);
+  --fc-pulse-highlight: color-mix(in oklch, var(--primary) 10%, transparent);
+  --fc-pulse-now: var(--primary);
+
+  font-family: inherit;
+  font-size: 0.8125rem;
+}
+
+.nedvix-calendar .fc-event {
+  border-radius: 0.375rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.nedvix-calendar .fc-popover {
+  background-color: var(--popover);
+  border-color: var(--border);
+  border-radius: 0.5rem;
+}

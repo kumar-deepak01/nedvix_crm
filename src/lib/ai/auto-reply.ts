@@ -17,6 +17,7 @@ import {
 } from '@/lib/whatsapp/require-token'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
+import { formatContactAppointmentsForAi } from '@/lib/calendar/notifications'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -144,10 +145,20 @@ export async function dispatchInboundToAiReply(
       latestUserMessage(messages),
     )
 
+    const appointmentContext = await formatContactAppointmentsForAi(
+      db,
+      accountId,
+      contactId,
+    ).catch(() => null)
+
+    const combinedKnowledge = appointmentContext
+      ? [...(knowledge ?? []), appointmentContext]
+      : knowledge
+
     const systemPrompt = buildSystemPrompt({
       userPrompt: config.systemPrompt,
       mode: 'auto_reply',
-      knowledge,
+      knowledge: combinedKnowledge,
     })
 
     const { text, handoff, usage } = await generateReply({

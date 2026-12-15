@@ -1,11 +1,21 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { useAuth } from '@/hooks/use-auth';
+import { useCan } from '@/hooks/use-can';
+import { hasMinRole } from '@/lib/auth/roles';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { toast } from 'sonner';
 import type { Contact, Tag, ContactTag } from '@/types';
+import type { CalendarAssignedMember, CalendarBookingSettings, CalendarEventType } from '@/lib/calendar/types';
+import type { AppointmentMessageTemplate } from '@/lib/calendar/notifications';
+import {
+  ContactScheduleFields,
+  computeDraftIsoRange,
+  createDefaultScheduleDraft,
+  type ContactScheduleDraft,
+} from '@/components/calendar/contact-schedule-fields';
 import {
   findExistingContact,
   isExactMatch,
@@ -49,8 +59,11 @@ export function ContactForm({
 }: ContactFormProps) {
   const t = useTranslations('Contacts.form');
   const supabase = createClient();
-  const { accountId } = useAuth();
+  const { accountId, user, accountRole, account } = useAuth();
+  const canSchedule = useCan('send-messages');
+  const isAdmin = accountRole ? hasMinRole(accountRole, 'admin') : false;
   const isEdit = !!contact;
+  const createdContactIdRef = useRef<string | null>(null);
 
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -71,17 +84,69 @@ export function ContactForm({
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [loadingTags, setLoadingTags] = useState(false);
 
+  // C2: Schedule Meeting (default OFF)
+  const [scheduleDraft, setScheduleDraft] = useState<ContactScheduleDraft>(() =>
+    createDefaultScheduleDraft(user?.id ?? null),
+  );
+  const [eventTypes, setEventTypes] = useState<CalendarEventType[]>([]);
+  const [members, setMembers] = useState<CalendarAssignedMember[]>([]);
+  const [bookingSettings, setBookingSettings] = useState<CalendarBookingSettings | undefined>(undefined);
+  const [notifTemplates, setNotifTemplates] = useState<AppointmentMessageTemplate[]>([]);
+  const [whatsappStatus, setWhatsappStatus] = useState<{
+    connected: boolean;
+    phone_number_id: string | null;
+    window_open: boolean;
+  } | undefined>(undefined);
+
+  const updateScheduleDraft = useCallback(
+    (patch: Partial<ContactScheduleDraft>) => {
+      setScheduleDraft((prev) => ({ ...prev, ...patch }));
+    },
+    [],
+  );
+
   useEffect(() => {
     if (open) {
+      createdContactIdRef.current = null;
       setName(contact?.name ?? '');
       setPhone(contact?.phone ?? '');
       setEmail(contact?.email ?? '');
       setCompany(contact?.company ?? '');
       setSelectedTagIds(contactTags.map((ct) => ct.tag_id));
       setDupMatch(null);
+      setScheduleDraft(createDefaultScheduleDraft(user?.id ?? null));
       fetchTags();
+      if (canSchedule) {
+        const notifUrl = contact?.id
+          ? `/api/calendar/notifications?contact_id=${encodeURIComponent(contact.id)}`
+          : '/api/calendar/notifications';
+        Promise.all([
+          fetch('/api/calendar/event-types').then((r) => (r.ok ? r.json() : null)),
+          fetch('/api/calendar/options').then((r) => (r.ok ? r.json() : null)),
+          fetch('/api/calendar/settings').then((r) => (r.ok ? r.json() : null)),
+          fetch(notifUrl).then((r) => (r.ok ? r.json() : null)),
+        ])
+          .then(([etData, optData, setData, notifData]) => {
+            if (etData?.eventTypes) setEventTypes(etData.eventTypes);
+            if (optData?.members) setMembers(optData.members);
+            if (setData?.settings) setBookingSettings(setData.settings);
+            if (notifData?.templates) setNotifTemplates(notifData.templates);
+            if (notifData?.whatsapp) setWhatsappStatus(notifData.whatsapp);
+            const createdRule = (notifData?.rules ?? []).find(
+              (r: { trigger_type: string; default_send_on_schedule?: boolean }) =>
+                r.trigger_type === 'appointment.created',
+            );
+            if (createdRule && createdRule.default_send_on_schedule === false) {
+              setScheduleDraft((prev) => ({
+                ...prev,
+                send_whatsapp_confirmation: false,
+              }));
+            }
+          })
+          .catch(() => {});
+      }
     }
-  }, [open, contact]);
+  }, [open, contact, canSchedule, user?.id]);
 
   // Look up an existing contact with this number (new contacts only).
   // Runs on blur so we don't query on every keystroke.
@@ -145,9 +210,20 @@ export function ContactForm({
 
     // Hard-block an exact duplicate on create (the DB unique index is
     // the real backstop; this avoids a round-trip + a raw error toast).
-    if (!isEdit && dupMatch?.exact) {
+    if (!isEdit && !createdContactIdRef.current && dupMatch?.exact) {
       toast.error(t('toastConflict'));
       return;
+    }
+
+    if (scheduleDraft.enabled) {
+      if (!scheduleDraft.title.trim()) {
+        toast.error('Meeting title is required.');
+        return;
+      }
+      if (!computeDraftIsoRange(scheduleDraft)) {
+        toast.error('Please select a valid meeting date and start time.');
+        return;
+      }
     }
 
     setSaving(true);
@@ -160,9 +236,9 @@ export function ContactForm({
       if (!user) throw new Error(t('notAuthenticated'));
       if (!accountId) throw new Error(t('notLinkedToAccount'));
 
-      let contactId = contact?.id;
+      let contactId = contact?.id ?? createdContactIdRef.current ?? undefined;
 
-      if (isEdit && contactId) {
+      if ((isEdit || createdContactIdRef.current) && contactId) {
         const { error } = await supabase
           .from('contacts')
           .update({
@@ -189,6 +265,7 @@ export function ContactForm({
           .single();
         if (error) throw error;
         contactId = data.id;
+        createdContactIdRef.current = data.id;
       }
 
       // Sync tags
@@ -206,7 +283,47 @@ export function ContactForm({
         }
       }
 
-      toast.success(isEdit ? t('toastSuccessEdit') : t('toastSuccessAdd'));
+      if (scheduleDraft.enabled && contactId) {
+        const range = computeDraftIsoRange(scheduleDraft)!;
+        const calRes = await fetch('/api/calendar/events', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            title: scheduleDraft.title.trim(),
+            event_type_id: scheduleDraft.event_type_id || null,
+            start_at: range.startIso,
+            end_at: range.endIso,
+            timezone: scheduleDraft.timezone || 'UTC',
+            assigned_user_id: scheduleDraft.assigned_user_id || null,
+            contact_id: contactId,
+            meeting_mode: scheduleDraft.meeting_mode,
+            meeting_link: scheduleDraft.meeting_link.trim() || null,
+            location: scheduleDraft.location.trim() || null,
+            notes: scheduleDraft.notes.trim() || null,
+            send_whatsapp_confirmation: scheduleDraft.send_whatsapp_confirmation,
+            notification_template_id: scheduleDraft.notification_template_id || null,
+          }),
+        });
+        const calData = await calRes.json().catch(() => ({}));
+        if (!calRes.ok) {
+          toast.error(calData.error || 'Contact saved, but meeting could not be scheduled.');
+          onSaved();
+          return;
+        }
+        if (calData.overlap_warning) {
+          toast.warning(calData.overlap_warning);
+        }
+        const notifMsg = calData.notification?.message;
+        const notifStatus = calData.notification?.status;
+        if (notifStatus === 'failed' || notifStatus === 'blocked_window_closed' || notifStatus === 'blocked_disconnected') {
+          toast.warning(notifMsg || 'Contact saved and meeting scheduled.');
+        } else {
+          toast.success(notifMsg || 'Contact saved and meeting scheduled.');
+        }
+      } else {
+        toast.success(isEdit ? t('toastSuccessEdit') : t('toastSuccessAdd'));
+      }
+
       onOpenChange(false);
       onSaved();
     } catch (err: unknown) {
@@ -235,7 +352,7 @@ export function ContactForm({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="bg-popover border-border text-popover-foreground sm:max-w-md">
+      <DialogContent className="max-h-[90vh] overflow-y-auto bg-popover border-border text-popover-foreground sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="text-popover-foreground">
             {isEdit ? t('editTitle') : t('addTitle')}
@@ -375,6 +492,22 @@ export function ContactForm({
             )}
           </div>
 
+          {canSchedule && (
+            <ContactScheduleFields
+              draft={scheduleDraft}
+              onChange={updateScheduleDraft}
+              eventTypes={eventTypes}
+              members={members}
+              canAssignOthers={isAdmin}
+              contactLabel={name.trim() || phone.trim() || undefined}
+              contactPhone={phone.trim() || undefined}
+              organizationName={account?.name}
+              bookingSettings={bookingSettings}
+              templates={notifTemplates}
+              whatsappStatus={whatsappStatus}
+            />
+          )}
+
           <DialogFooter className="bg-popover border-border">
             <Button
               type="button"
@@ -386,11 +519,15 @@ export function ContactForm({
             </Button>
             <Button
               type="submit"
-              disabled={saving || checkingDup || (!isEdit && !!dupMatch?.exact)}
+              disabled={saving || checkingDup || (!isEdit && !createdContactIdRef.current && !!dupMatch?.exact)}
               className="bg-primary hover:bg-primary/90 text-primary-foreground"
             >
               {saving && <Loader2 className="size-4 animate-spin" />}
-              {isEdit ? t('update') : t('create')}
+              {scheduleDraft.enabled
+                ? 'Save & Schedule Meeting'
+                : isEdit
+                  ? t('update')
+                  : t('create')}
             </Button>
           </DialogFooter>
         </form>

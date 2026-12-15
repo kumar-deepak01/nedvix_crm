@@ -4,9 +4,20 @@ import { useState, useEffect, useCallback } from 'react';
 import { createClient } from '@/lib/supabase/client';
 import { addContactTag, deleteContactTag } from '@/lib/contacts/tag-api';
 import { useAuth } from '@/hooks/use-auth';
+import { useCan } from '@/hooks/use-can';
+import { hasMinRole } from '@/lib/auth/roles';
 import { formatCurrency } from '@/lib/currency';
 import { toast } from 'sonner';
 import type { Contact, Tag, ContactTag, ContactNote, CustomField, ContactCustomValue, Deal, MessageTemplate } from '@/types';
+import type { CalendarAssignedMember, CalendarBookingSettings, CalendarEventType } from '@/lib/calendar/types';
+import type { AppointmentMessageTemplate } from '@/lib/calendar/notifications';
+import {
+  ContactScheduleFields,
+  computeDraftIsoRange,
+  createDefaultScheduleDraft,
+  type ContactScheduleDraft,
+} from '@/components/calendar/contact-schedule-fields';
+import { ContactAppointmentsPanel } from '@/components/calendar/contact-appointments-panel';
 import {
   TemplatePicker,
   type TemplateSendValues,
@@ -61,7 +72,111 @@ export function ContactDetailView({
   const t = useTranslations('Contacts.detailView');
   const locale = useLocale();
   const supabase = createClient();
-  const { accountId, defaultCurrency } = useAuth();
+  const { accountId, defaultCurrency, user, accountRole, account } = useAuth();
+  const canWrite = useCan('send-messages');
+  const isAdmin = accountRole ? hasMinRole(accountRole, 'admin') : false;
+
+  // C2: Schedule Meeting & Appointments tab
+  const [scheduleDraft, setScheduleDraft] = useState<ContactScheduleDraft>(() =>
+    createDefaultScheduleDraft(user?.id ?? null),
+  );
+  const [schedulingMeeting, setSchedulingMeeting] = useState(false);
+  const [appointmentsRefreshKey, setAppointmentsRefreshKey] = useState(0);
+  const [eventTypes, setEventTypes] = useState<CalendarEventType[]>([]);
+  const [members, setMembers] = useState<CalendarAssignedMember[]>([]);
+  const [bookingSettings, setBookingSettings] = useState<CalendarBookingSettings | undefined>(undefined);
+  const [notifTemplates, setNotifTemplates] = useState<AppointmentMessageTemplate[]>([]);
+  const [whatsappStatus, setWhatsappStatus] = useState<{
+    connected: boolean;
+    phone_number_id: string | null;
+    window_open: boolean;
+  } | undefined>(undefined);
+
+  const updateScheduleDraft = useCallback(
+    (patch: Partial<ContactScheduleDraft>) => {
+      setScheduleDraft((prev) => ({ ...prev, ...patch }));
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    setScheduleDraft(createDefaultScheduleDraft(user?.id ?? null));
+    const notifUrl = contactId
+      ? `/api/calendar/notifications?contact_id=${encodeURIComponent(contactId)}`
+      : '/api/calendar/notifications';
+    Promise.all([
+      fetch('/api/calendar/event-types').then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/calendar/options').then((r) => (r.ok ? r.json() : null)),
+      fetch('/api/calendar/settings').then((r) => (r.ok ? r.json() : null)),
+      fetch(notifUrl).then((r) => (r.ok ? r.json() : null)),
+    ])
+      .then(([etData, optData, setData, notifData]) => {
+        if (etData?.eventTypes) setEventTypes(etData.eventTypes);
+        if (optData?.members) setMembers(optData.members);
+        if (setData?.settings) setBookingSettings(setData.settings);
+        if (notifData?.templates) setNotifTemplates(notifData.templates);
+        if (notifData?.whatsapp) setWhatsappStatus(notifData.whatsapp);
+      })
+      .catch(() => {});
+  }, [open, contactId, user?.id]);
+
+  async function handleScheduleMeeting() {
+    if (!contactId || schedulingMeeting) return;
+    if (!scheduleDraft.title.trim()) {
+      toast.error('Meeting title is required.');
+      return;
+    }
+    const range = computeDraftIsoRange(scheduleDraft);
+    if (!range) {
+      toast.error('Please select a valid meeting date and start time.');
+      return;
+    }
+    setSchedulingMeeting(true);
+    try {
+      const res = await fetch('/api/calendar/events', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: scheduleDraft.title.trim(),
+          event_type_id: scheduleDraft.event_type_id || null,
+          start_at: range.startIso,
+          end_at: range.endIso,
+          timezone: scheduleDraft.timezone || 'UTC',
+          assigned_user_id: scheduleDraft.assigned_user_id || null,
+          contact_id: contactId,
+          meeting_mode: scheduleDraft.meeting_mode,
+          meeting_link: scheduleDraft.meeting_link.trim() || null,
+          location: scheduleDraft.location.trim() || null,
+          notes: scheduleDraft.notes.trim() || null,
+          send_whatsapp_confirmation: scheduleDraft.send_whatsapp_confirmation,
+          notification_template_id: scheduleDraft.notification_template_id || null,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        toast.error(data.error || 'Could not schedule meeting.');
+        return;
+      }
+      if (data.overlap_warning) {
+        toast.warning(data.overlap_warning);
+      }
+      const notifMsg = data.notification?.message;
+      const notifStatus = data.notification?.status;
+      if (notifStatus === 'failed' || notifStatus === 'blocked_window_closed' || notifStatus === 'blocked_disconnected') {
+        toast.warning(notifMsg || 'Appointment scheduled.');
+      } else {
+        toast.success(notifMsg || 'Appointment scheduled.');
+      }
+      setScheduleDraft(createDefaultScheduleDraft(user?.id ?? null));
+      setAppointmentsRefreshKey((k) => k + 1);
+      onUpdated();
+    } catch {
+      toast.error('Network error scheduling meeting.');
+    } finally {
+      setSchedulingMeeting(false);
+    }
+  }
 
   const [contact, setContact] = useState<Contact | null>(null);
   const [loading, setLoading] = useState(false);
@@ -496,6 +611,12 @@ export function ContactDetailView({
                 >
                   {t('tabs.deals')}
                 </TabsTrigger>
+                <TabsTrigger
+                  value="appointments"
+                  className="data-active:bg-muted data-active:text-primary text-muted-foreground"
+                >
+                  Meetings
+                </TabsTrigger>
               </TabsList>
 
               {/* Details Tab */}
@@ -548,7 +669,80 @@ export function ContactDetailView({
                     )}
                     {t('saveChangesBtn')}
                   </Button>
+
+                  {canWrite && (
+                    <div className="pt-2 space-y-2.5">
+                      <ContactScheduleFields
+                        draft={scheduleDraft}
+                        onChange={updateScheduleDraft}
+                        eventTypes={eventTypes}
+                        members={members}
+                        canAssignOthers={isAdmin}
+                        contactLabel={contact.name || contact.phone}
+                        contactPhone={contact.phone}
+                        organizationName={account?.name}
+                        bookingSettings={bookingSettings}
+                        templates={notifTemplates}
+                        whatsappStatus={whatsappStatus}
+                      />
+                      {scheduleDraft.enabled && (
+                        <Button
+                          type="button"
+                          onClick={handleScheduleMeeting}
+                          disabled={schedulingMeeting}
+                          className="bg-primary hover:bg-primary/90 text-primary-foreground w-full"
+                          size="sm"
+                        >
+                          {schedulingMeeting && <Loader2 className="size-3.5 animate-spin mr-1.5" />}
+                          Save & Schedule Meeting
+                        </Button>
+                      )}
+                    </div>
+                  )}
                 </div>
+              </TabsContent>
+
+              {/* Appointments Tab */}
+              <TabsContent value="appointments" className="flex-1 overflow-y-auto px-4 py-3 space-y-4">
+                {canWrite && (
+                  <div className="space-y-2.5">
+                    <ContactScheduleFields
+                      draft={scheduleDraft}
+                      onChange={updateScheduleDraft}
+                      eventTypes={eventTypes}
+                      members={members}
+                      canAssignOthers={isAdmin}
+                      contactLabel={contact.name || contact.phone}
+                      contactPhone={contact.phone}
+                      organizationName={account?.name}
+                      bookingSettings={bookingSettings}
+                      templates={notifTemplates}
+                      whatsappStatus={whatsappStatus}
+                    />
+                    {scheduleDraft.enabled && (
+                      <Button
+                        type="button"
+                        onClick={handleScheduleMeeting}
+                        disabled={schedulingMeeting}
+                        className="bg-primary hover:bg-primary/90 text-primary-foreground w-full"
+                        size="sm"
+                      >
+                        {schedulingMeeting && <Loader2 className="size-3.5 animate-spin mr-1.5" />}
+                        Save & Schedule Meeting
+                      </Button>
+                    )}
+                  </div>
+                )}
+
+                <ContactAppointmentsPanel
+                  contactId={contact.id}
+                  canWrite={canWrite}
+                  canAssignOthers={isAdmin}
+                  currentUserId={user?.id ?? null}
+                  eventTypes={eventTypes}
+                  members={members}
+                  refreshKey={appointmentsRefreshKey}
+                />
               </TabsContent>
 
               {/* Tags Tab */}
