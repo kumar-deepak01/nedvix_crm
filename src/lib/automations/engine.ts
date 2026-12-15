@@ -19,6 +19,7 @@ import type {
   AssignConversationStepConfig,
 } from '@/types'
 import { supabaseAdmin } from './admin-client'
+import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
 import { addContactTagIfAbsent } from '@/lib/contacts/tag-write'
 import { MAX_TAG_CHAIN_DEPTH, getTagChainDepth } from '@/lib/contacts/tag-chain'
 import { engineSendText, engineSendTemplate, engineSendInteractive } from './meta-send'
@@ -71,6 +72,7 @@ export interface DispatchInput {
  */
 export async function runAutomationsForTrigger(input: DispatchInput): Promise<void> {
   try {
+    if (!(await isAccountModuleEnabled(input.accountId, 'automations'))) return
     const db = supabaseAdmin()
 
     // Tenant isolation. `contactId` can be caller-supplied (the manual
@@ -157,6 +159,9 @@ export async function runAutomationsForTriggersBatch(
 ): Promise<{ hasActiveAutoResponders: boolean }> {
   try {
     if (input.triggerTypes.length === 0) {
+      return { hasActiveAutoResponders: false }
+    }
+    if (!(await isAccountModuleEnabled(input.accountId, 'automations'))) {
       return { hasActiveAutoResponders: false }
     }
     const db = supabaseAdmin()
@@ -279,6 +284,11 @@ export async function resumePendingExecution(pending: {
   if (!(automation as Automation).is_active) {
     await markPending(pending.id, 'expired')
     await setLogError(pending.log_id, tErr('pausedWhileWaiting'))
+    return
+  }
+
+  if (!(await isAccountModuleEnabled((automation as Automation).account_id, 'automations'))) {
+    await markPending(pending.id, 'expired')
     return
   }
 

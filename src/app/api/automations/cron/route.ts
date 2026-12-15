@@ -8,6 +8,7 @@ import {
   resumePendingExecution,
 } from '@/lib/automations/engine'
 import type { AutomationContext } from '@/lib/automations/engine'
+import { isAccountActiveForBackground } from '@/lib/platform/lifecycle'
 
 /**
  * Drain due `automation_pending_executions` rows. Meant to be hit
@@ -55,6 +56,7 @@ export async function GET(request: Request) {
 
   let processed = 0
   for (const row of due) {
+    if (!(await isAccountActiveForBackground(row.account_id as string))) continue
     if (!(await claimPendingExecution(row.id as string))) continue
 
     await resumePendingExecution({

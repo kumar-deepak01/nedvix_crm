@@ -1,4 +1,5 @@
 import { supabaseAdmin } from './admin-client'
+import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
@@ -86,6 +87,9 @@ export async function dispatchInboundToAiReply(
   } = args
 
   try {
+    if (!(await isAccountModuleEnabled(accountId, 'agents'))) {
+      return
+    }
     const db = supabaseAdmin()
     let typingPromise: Promise<void> = Promise.resolve()
 

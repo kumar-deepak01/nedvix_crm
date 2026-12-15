@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { requireRole, toErrorResponse } from "@/lib/auth/account";
+import { requireModule, toErrorResponse } from "@/lib/auth/account";
 import {
   calendarErrorResponse,
   createEventWithPolicy,
@@ -12,7 +12,7 @@ import type { CreateCalendarEventInput } from "@/lib/calendar/types";
 export async function GET(request: Request) {
   let ctx;
   try {
-    ctx = await requireRole("viewer");
+    ctx = await requireModule("calendar", "viewer");
   } catch (err) {
     return toErrorResponse(err);
   }
@@ -54,7 +54,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   let ctx;
   try {
-    ctx = await requireRole("agent");
+    ctx = await requireModule("calendar", "agent");
   } catch (err) {
     return toErrorResponse(err);
   }

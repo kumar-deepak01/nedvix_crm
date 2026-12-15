@@ -33,6 +33,7 @@
  */
 
 import { supabaseAdmin } from "./admin-client";
+import { isAccountModuleEnabled } from "@/lib/platform/entitlements";
 import { processLeadLifecycleEvent } from "@/lib/pipelines/event-hooks";
 import {
   engineSendInteractiveButtons,
@@ -1047,6 +1048,9 @@ async function closeActiveRun(
 export async function dispatchInboundToFlows(
   input: DispatchInboundInput & { isFirstInboundMessage: boolean },
 ): Promise<DispatchInboundResult> {
+  if (!(await isAccountModuleEnabled(input.accountId, 'flows'))) {
+    return { consumed: false };
+  }
   const db = supabaseAdmin();
   let ownedRunId: string | null = null;
   try {

@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server'
-import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { requireModule, toErrorResponse } from '@/lib/auth/account'
 import { loadPipelineSalesIntelligence } from '@/lib/pipelines/analytics-loader'
 
 export async function GET(request: Request) {
   try {
-    const ctx = await requireRole('viewer')
+    const ctx = await requireModule('pipelines', 'viewer')
     const url = new URL(request.url)
     const pipelineId = url.searchParams.get('pipelineId')
     if (!pipelineId) {

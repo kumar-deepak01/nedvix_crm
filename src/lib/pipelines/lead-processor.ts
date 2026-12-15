@@ -11,6 +11,7 @@ import { createFollowupSafe, scheduleLeadJob } from './followups'
 import { resolveLeadNotificationRecipients, sendLeadNotification } from './notifications'
 import { processLeadLifecycleEvent } from './event-hooks'
 import { enqueueAiClassificationWindow } from './ai-classifier'
+import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
 
 export interface InboundLeadEventArgs {
   admin: SupabaseClient
@@ -31,6 +32,9 @@ export async function processInboundLeadIntelligence(
   let eventId: string | null = null
 
   try {
+    if (!(await isAccountModuleEnabled(accountId, 'pipelines'))) {
+      return { status: 'disabled' }
+    }
     // 1. Check organization settings — when disabled, leave CRM behavior unchanged
     const { data: settingsRow, error: setErr } = await admin
       .from('lead_intelligence_settings')

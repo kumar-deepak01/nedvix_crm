@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { Sidebar } from "@/components/layout/sidebar";
@@ -10,14 +10,26 @@ import { AccountAccessAlert } from "@/components/layout/account-access-alert";
 import { PresenceHeartbeat } from "@/components/presence/presence-heartbeat";
 import { BrowserNotificationsListener } from "@/components/notifications/browser-notifications-listener";
 import { AssignmentToastListener } from "@/components/notifications/assignment-toast-listener";
+import { LockedFeatureUpgrade } from "@/components/platform/locked-feature-upgrade";
+import { RestrictedAccountScreen } from "@/components/platform/restricted-account-screen";
+import { getModuleForPathname } from "@/lib/platform/modules";
 
 // Auth-gated dashboard shell. Extracted from the layout so the layout
 // itself can stay a server component and export metadata (noindex) —
 // client components can't export Next's metadata object.
 
 function DashboardShellInner({ children }: { children: React.ReactNode }) {
-  const { user, loading } = useAuth();
+  const {
+    user,
+    loading,
+    account,
+    lockedModules,
+    entitlementsLoading,
+    accountRestriction,
+    signOut,
+  } = useAuth();
   const router = useRouter();
+  const pathname = usePathname();
   const t = useTranslations("DashboardShell");
 
   // Sidebar drawer state — only used on mobile. On lg+ the sidebar is
@@ -44,6 +56,20 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
 
   if (!user) return null;
 
+  if (accountRestriction) {
+    return (
+      <RestrictedAccountScreen
+        code={accountRestriction}
+        organizationName={account?.name ?? ""}
+        onSignOut={signOut}
+      />
+    );
+  }
+
+  const activeModule = getModuleForPathname(pathname);
+  const isModuleLocked =
+    activeModule !== null && lockedModules.includes(activeModule);
+
   return (
     <div className="flex h-screen overflow-hidden bg-background">
       {/* Reports this tab's online/away presence once we know a user is
@@ -61,7 +87,18 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
           {/* Above every page: writes are being rejected and here's why.
               Renders nothing unless the account/role failed to resolve. */}
           <AccountAccessAlert />
-          {children}
+          {activeModule && entitlementsLoading ? (
+            <div className="flex h-64 items-center justify-center">
+              <div className="h-7 w-7 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+            </div>
+          ) : isModuleLocked && activeModule ? (
+            <LockedFeatureUpgrade
+              moduleId={activeModule}
+              organizationName={account?.name ?? ""}
+            />
+          ) : (
+            children
+          )}
         </main>
       </div>
     </div>

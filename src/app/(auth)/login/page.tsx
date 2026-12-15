@@ -15,7 +15,13 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
-import { UsersRound } from "lucide-react";
+import { UsersRound, MessageCircle } from "lucide-react";
+
+const DEMO_WHATSAPP_URL =
+  "https://wa.me/917294048814?text=" +
+  encodeURIComponent(
+    "Hello NEDVIXCRM Team, I would like to book a demo of your Fully Automated CRM for my business. Please share more details and available demo timings. Thank you!",
+  );
 import { BrandLogo } from "@/components/brand-logo";
 
 // `useSearchParams` opts the component out of static prerendering
@@ -163,19 +169,38 @@ function LoginPageInner() {
             </Button>
           </form>
 
-          <p className="mt-6 text-center text-sm text-muted-foreground">
-            {t('noAccount')}{" "}
-            <Link
-              href={
-                inviteToken
-                  ? `/signup?invite=${encodeURIComponent(inviteToken)}`
-                  : "/signup"
-              }
-              className="text-primary hover:text-primary/80"
-            >
-              {t('createAccount')}
-            </Link>
-          </p>
+          {inviteToken ? (
+            <p className="mt-6 text-center text-sm text-muted-foreground">
+              Need to create your invited account?{" "}
+              <Link
+                href={`/signup?invite=${encodeURIComponent(inviteToken)}`}
+                className="text-primary hover:text-primary/80"
+              >
+                Accept invitation
+              </Link>
+            </p>
+          ) : (
+            <div className="mt-6 border-t border-border pt-5 text-center">
+              <p className="text-sm text-muted-foreground">
+                Want to automate your business?
+              </p>
+              <a
+                href={DEMO_WHATSAPP_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="mt-3 block"
+              >
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="h-10 w-full border-primary/40 bg-primary-soft text-foreground hover:bg-primary-soft-2"
+                >
+                  <MessageCircle className="mr-2 h-4 w-4 text-primary" />
+                  Book Fully Automated CRM Demo
+                </Button>
+              </a>
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

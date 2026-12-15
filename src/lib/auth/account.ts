@@ -31,6 +31,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { hasMinRole, isAccountRole, type AccountRole } from "./roles";
 import { getT } from "@/lib/i18n/translate";
+import {
+  FeatureLockedError,
+  requireModuleEnabled,
+} from "@/lib/platform/entitlements";
+import {
+  AccountRestrictedError,
+  assertAccountAccessible,
+} from "@/lib/platform/lifecycle";
+import type { CrmModuleId } from "@/lib/platform/modules";
 
 const t = getT("LibErrors.auth");
 
@@ -70,6 +79,18 @@ export class ForbiddenError extends Error {
  * server internals out of the wire.
  */
 export function toErrorResponse(err: unknown): NextResponse {
+  if (err instanceof AccountRestrictedError) {
+    return NextResponse.json(
+      { error: err.message, code: err.code },
+      { status: err.status },
+    );
+  }
+  if (err instanceof FeatureLockedError) {
+    return NextResponse.json(
+      { error: err.message, code: err.code, module: err.module },
+      { status: err.status },
+    );
+  }
   if (err instanceof UnauthorizedError || err instanceof ForbiddenError) {
     return NextResponse.json({ error: err.message }, { status: err.status });
   }
@@ -150,11 +171,21 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   // and takes down the entire account context (issue #294). A lookup by
   // id needs no relationship inference and is gated by the same accounts
   // RLS, so it stays robust against cache staleness and older schemas.
-  const { data: account, error: accountErr } = await supabase
+  let { data: account, error: accountErr } = await supabase
     .from("accounts")
-    .select("id, name")
+    .select("id, name, status, activated_at, expires_at")
     .eq("id", data.account_id)
     .maybeSingle();
+
+  if (accountErr && (accountErr.code === "42703" || accountErr.code === "PGRST204")) {
+    const fallback = await supabase
+      .from("accounts")
+      .select("id, name")
+      .eq("id", data.account_id)
+      .maybeSingle();
+    account = fallback.data as typeof account;
+    accountErr = fallback.error;
+  }
 
   if (accountErr) {
     console.error("[getCurrentAccount] account fetch error:", accountErr);
@@ -165,6 +196,8 @@ export async function getCurrentAccount(): Promise<AccountContext> {
     // or an RLS gap. Same "can't scope this user" outcome as above.
     throw new ForbiddenError(t("notLinked"));
   }
+
+  assertAccountAccessible(account);
 
   return {
     supabase,
@@ -189,5 +222,14 @@ export async function requireRole(min: AccountRole): Promise<AccountContext> {
       t("requiresRole", { min: t(`roleNames.${min}`) }),
     );
   }
+  return ctx;
+}
+
+export async function requireModule(
+  moduleId: CrmModuleId,
+  min: AccountRole = "viewer",
+): Promise<AccountContext> {
+  const ctx = await requireRole(min);
+  await requireModuleEnabled(ctx.accountId, moduleId);
   return ctx;
 }

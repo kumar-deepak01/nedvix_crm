@@ -15,6 +15,7 @@ import {
   Crown,
   GitBranch,
   LayoutDashboard,
+  Lock,
   LogOut,
   MessageSquare,
   Radio,
@@ -29,6 +30,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { AccountRole } from "@/lib/auth/roles";
+import { getModuleForPathname } from "@/lib/platform/modules";
 
 // Per-role chip metadata used in the sidebar's account strip + the
 // Members tab roster. Keeping this near both consumers in a single
@@ -119,7 +121,7 @@ import { useTranslations } from "next-intl";
 export function Sidebar({ open = false, onClose }: SidebarProps) {
   const t = useTranslations("Sidebar");
   const pathname = usePathname();
-  const { profile, profileLoading, account, accountRole, signOut } = useAuth();
+  const { profile, profileLoading, account, accountRole, signOut, lockedModules } = useAuth();
   const totalUnread = useTotalUnread();
   const unreadNotifications = useUnreadNotifications();
   // Only surface the account-name strip when it actually carries
@@ -210,19 +212,21 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
         <nav className="flex-1 overflow-y-auto px-3 py-4">
           <ul className="flex flex-col gap-1">
             {navItems.map((item) => {
+              const moduleId = getModuleForPathname(item.href);
+              const isLocked = moduleId ? lockedModules.includes(moduleId) : false;
               const isActive =
                 pathname === item.href ||
                 (item.href !== "/dashboard" && pathname.startsWith(item.href));
 
               const showUnreadDot =
-                item.href === "/inbox" && totalUnread > 0 && !isActive;
+                !isLocked && item.href === "/inbox" && totalUnread > 0 && !isActive;
 
               // Unlike the inbox dot, the notifications count stays visible
               // even while the page is active — it reflects unread state
               // (cleared by marking notifications read), not "currently
               // viewing this section".
               const showNotificationBadge =
-                item.href === "/notifications" && unreadNotifications > 0;
+                !isLocked && item.href === "/notifications" && unreadNotifications > 0;
 
               return (
                 <li key={item.href}>
@@ -238,6 +242,12 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                   >
                     <item.icon className="h-4 w-4" />
                     <span className="flex-1">{t(item.labelKey as string)}</span>
+                    {isLocked && (
+                      <Lock
+                        aria-label="Locked"
+                        className="h-3.5 w-3.5 shrink-0 text-amber-500"
+                      />
+                    )}
                     {item.beta && (
                       <span
                         aria-label={t("beta")}
@@ -273,6 +283,8 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
 
           <ul className="flex flex-col gap-1">
             {bottomNavItems.map((item) => {
+              const moduleId = getModuleForPathname(item.href);
+              const isLocked = moduleId ? lockedModules.includes(moduleId) : false;
               const isActive = pathname.startsWith(item.href);
               return (
                 <li key={item.href}>
@@ -286,7 +298,13 @@ export function Sidebar({ open = false, onClose }: SidebarProps) {
                     )}
                   >
                     <item.icon className="h-4 w-4" />
-                    {t(item.labelKey as string)}
+                    <span className="flex-1">{t(item.labelKey as string)}</span>
+                    {isLocked && (
+                      <Lock
+                        aria-label="Locked"
+                        className="h-3.5 w-3.5 shrink-0 text-amber-500"
+                      />
+                    )}
                   </Link>
                 </li>
               );

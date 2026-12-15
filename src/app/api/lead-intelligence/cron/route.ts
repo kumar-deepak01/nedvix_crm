@@ -4,6 +4,7 @@ import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { executeScheduledLeadJob, type ScheduledJobRow } from '@/lib/pipelines/followups'
 import { runFollowupReminderSweep, runLeadDecaySweep } from '@/lib/pipelines/aging-and-decay'
 import { recoverMissedInboundMessages } from '@/lib/pipelines/recovery'
+import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
 
 function safeEqual(aRaw: string | null, bRaw: string | undefined): boolean {
   if (!aRaw || !bRaw) return false
@@ -63,6 +64,10 @@ export async function GET(request: Request) {
     if (!claimErr && Array.isArray(claimed)) {
       jobsClaimed = claimed.length
       for (const job of claimed as ScheduledJobRow[]) {
+        if (!(await isAccountModuleEnabled(job.account_id, 'pipelines'))) {
+          jobsSkipped += 1
+          continue
+        }
         const res = await executeScheduledLeadJob(db, job, now)
         if (res.outcome === 'completed') jobsCompleted += 1
         else if (res.outcome === 'skipped') jobsSkipped += 1

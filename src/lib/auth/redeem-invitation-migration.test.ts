@@ -29,6 +29,9 @@ const tablesWithoutDomainData = new Set([
   "lead_notification_dedupe",
   "lead_ai_analysis_windows",
   "lead_ai_usage_daily",
+  "account_owner_activations",
+  "organization_entitlements",
+  "organization_usage_snapshots",
 ]);
 
 function accountScopedTables(): Set<string> {

@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { requireModuleEnabled } from '@/lib/platform/entitlements'
 import {
   DATE_BASIS_OPTIONS,
   DATE_RANGE_PRESETS,
@@ -31,6 +32,7 @@ function computeStageProbability(
 export async function GET(request: Request) {
   try {
     const ctx = await requireRole('viewer')
+    await requireModuleEnabled(ctx.accountId, 'pipelines')
     const url = new URL(request.url)
 
     const pipelineId = url.searchParams.get('pipelineId')

@@ -35,6 +35,9 @@ import { hashApiKey, looksLikeApiKey } from '@/lib/api-keys/keys';
 import { hasScope, type ApiScope } from '@/lib/api-keys/scopes';
 import { forbidden, rateLimited, unauthorized } from '@/lib/api/v1/respond';
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit';
+import { getModuleForApiPath } from '@/lib/platform/modules';
+import { isAccountModuleEnabled } from '@/lib/platform/entitlements';
+import { isAccountActiveForBackground } from '@/lib/platform/lifecycle';
 
 export interface ApiKeyContext {
   /** Discriminant — lets shared logic tell key auth from cookie auth. */
@@ -101,6 +104,21 @@ export async function requireApiKey(
 
   if (scope && !hasScope(row.scopes, scope)) {
     throw forbidden(`This API key is missing the '${scope}' scope`);
+  }
+
+  if (!(await isAccountActiveForBackground(row.account_id))) {
+    throw forbidden('ACCOUNT_RESTRICTED: This organization is suspended, expired, or archived.');
+  }
+
+  try {
+    const mod = getModuleForApiPath(new URL(request.url).pathname);
+    if (mod && !(await isAccountModuleEnabled(row.account_id, mod))) {
+      throw forbidden(`FEATURE_LOCKED: The ${mod} module is locked for this organization.`);
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("FEATURE_LOCKED")) {
+      throw err;
+    }
   }
 
   touchLastUsed(row.id);

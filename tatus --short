@@ -1,0 +1,14 @@
+warning: in the working copy of 'src/app/(auth)/login/page.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/(auth)/signup/page.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/api/ai/playground/route.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/api/automations/cron/route.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/api/automations/route.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/api/flows/route.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/api/lead-intelligence/cron/route.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/api/pipelines/analytics/route.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/api/pipelines/export/route.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/app/api/pipelines/leads/route.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/hooks/use-auth.tsx', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/lib/auth/account.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/lib/auth/api-context.ts', LF will be replaced by CRLF the next time Git touches it
+warning: in the working copy of 'src/lib/pipelines/lead-processor.ts', LF will be replaced by CRLF the next time Git touches it

@@ -20,6 +20,11 @@ import {
   isAccountRole,
   type AccountRole,
 } from "@/lib/auth/roles";
+import { isCrmModuleId, type CrmModuleId } from "@/lib/platform/modules";
+import {
+  evaluateAccountRestriction,
+  type AccountRestrictionCode,
+} from "@/lib/platform/lifecycle";
 
 interface Profile {
   id: string;
@@ -43,6 +48,9 @@ interface AccountSummary {
   /** Default deal currency (ISO-4217). NOT NULL DEFAULT 'USD' in the
    *  DB (migration 021); narrowed to DEFAULT_CURRENCY when absent. */
   default_currency: string;
+  status?: string | null;
+  activated_at?: string | null;
+  expires_at?: string | null;
 }
 
 /**
@@ -130,6 +138,12 @@ interface AuthContextValue {
   canEditSettings: boolean;
   /** True if the caller can send messages and edit operational data (agent+). */
   canSendMessages: boolean;
+  /** Platform-locked CRM module IDs for the active organization. */
+  lockedModules: CrmModuleId[];
+  /** True while initial organization entitlements are being loaded. */
+  entitlementsLoading: boolean;
+  /** Non-null when organization is suspended, expired, archived, or not yet activated. */
+  accountRestriction: AccountRestrictionCode | null;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -164,6 +178,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [account, setAccount] = useState<AccountSummary | null>(null);
   const [loading, setLoading] = useState(true);
+  const [lockedModules, setLockedModules] = useState<CrmModuleId[]>([]);
+  const [entitlementsLoading, setEntitlementsLoading] = useState(true);
   // Why the account/role couldn't be established, when it couldn't.
   // Null on the happy path.
   const [statusDetail, setStatusDetail] = useState<string | null>(null);
@@ -235,13 +251,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // account name lookup itself can't.
         let accountRow: AccountSummary | null = null;
         if (data.account_id) {
-          const { data: account, error: accountErr } = await supabase
+          let { data: account, error: accountErr } = await supabase
             .from("accounts")
-            // default_currency added in migration 021; narrowed to the
-            // USD fallback below for older schemas where it reads null.
-            .select("id, name, default_currency")
+            .select("id, name, default_currency, status, activated_at, expires_at")
             .eq("id", data.account_id)
             .maybeSingle();
+          if (
+            accountErr &&
+            (accountErr.code === "42703" || accountErr.code === "PGRST204")
+          ) {
+            const fallback = await supabase
+              .from("accounts")
+              .select("id, name, default_currency")
+              .eq("id", data.account_id)
+              .maybeSingle();
+            account = fallback.data as typeof account;
+            accountErr = fallback.error;
+          }
           if (accountErr) {
             console.error("[AuthProvider] fetchAccount error:", {
               message: accountErr.message,
@@ -254,6 +280,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
               id: account.id,
               name: account.name,
               default_currency: account.default_currency ?? DEFAULT_CURRENCY,
+              status: (account as { status?: string | null }).status ?? "active",
+              activated_at:
+                (account as { activated_at?: string | null }).activated_at ?? null,
+              expires_at:
+                (account as { expires_at?: string | null }).expires_at ?? null,
             };
           }
         }
@@ -425,6 +456,110 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           ? "ready"
           : "unlinked";
 
+  useEffect(() => {
+    const accountId = derived.accountId;
+    if (!accountId) {
+      if (!profileLoading) {
+        setLockedModules([]);
+        setEntitlementsLoading(false);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    const supabase = createClient();
+
+    const fetchEntitlements = async () => {
+      try {
+        const { data } = await supabase
+          .from("organization_entitlements")
+          .select("locked_modules")
+          .eq("account_id", accountId)
+          .maybeSingle();
+
+        if (cancelled) return;
+        const raw = Array.isArray(data?.locked_modules)
+          ? data.locked_modules
+          : [];
+        setLockedModules(raw.filter(isCrmModuleId));
+      } catch {
+        if (!cancelled) setLockedModules([]);
+      } finally {
+        if (!cancelled) setEntitlementsLoading(false);
+      }
+    };
+
+    void fetchEntitlements();
+
+    const channel = supabase
+      .channel(`account-entitlements:${accountId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "organization_entitlements",
+          filter: `account_id=eq.${accountId}`,
+        },
+        (payload) => {
+          const nextRow = (payload.new ?? null) as {
+            locked_modules?: unknown;
+          } | null;
+          if (payload.eventType === "DELETE") {
+            setLockedModules([]);
+            return;
+          }
+          const raw = Array.isArray(nextRow?.locked_modules)
+            ? nextRow.locked_modules
+            : [];
+          setLockedModules(raw.filter(isCrmModuleId));
+        },
+      )
+      .subscribe();
+
+    const accountStatusChannel = supabase
+      .channel(`account-lifecycle:${accountId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "accounts",
+          filter: `id=eq.${accountId}`,
+        },
+        (payload) => {
+          const next = (payload.new ?? null) as {
+            name?: string;
+            default_currency?: string;
+            status?: string | null;
+            activated_at?: string | null;
+            expires_at?: string | null;
+          } | null;
+          if (!next) return;
+          setAccount((prev) => ({
+            id: accountId,
+            name: next.name ?? prev?.name ?? "",
+            default_currency:
+              next.default_currency ?? prev?.default_currency ?? DEFAULT_CURRENCY,
+            status: next.status ?? "active",
+            activated_at: next.activated_at ?? null,
+            expires_at: next.expires_at ?? null,
+          }));
+        },
+      )
+      .subscribe();
+
+    return () => {
+      cancelled = true;
+      void supabase.removeChannel(channel);
+      void supabase.removeChannel(accountStatusChannel);
+    };
+  }, [derived.accountId, profileLoading]);
+
+  const accountRestriction = account
+    ? evaluateAccountRestriction(account)
+    : null;
+
   return (
     <AuthContext.Provider
       value={{
@@ -439,6 +574,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         accountStatus,
         accountStatusDetail: statusDetail,
         ...derived,
+        lockedModules,
+        entitlementsLoading,
+        accountRestriction,
       }}
     >
       {children}
@@ -481,6 +619,9 @@ export function useAuth(): AuthContextValue {
       canManageMembers: false,
       canEditSettings: false,
       canSendMessages: false,
+      lockedModules: [],
+      entitlementsLoading: false,
+      accountRestriction: null,
     };
   }
   return ctx;

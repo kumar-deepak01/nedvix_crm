@@ -119,6 +119,12 @@ vi.mock("./admin-client", () => {
         .sort((a, b) => (a.position as number) - (b.position as number));
       return { data: one(rows), error: null };
     }
+    if (table === "accounts") {
+      return {
+        data: { status: "active", activated_at: null, expires_at: null },
+        error: null,
+      };
+    }
     return { data: null, error: null };
   }
 
