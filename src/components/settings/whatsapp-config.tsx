@@ -116,6 +116,8 @@ export function WhatsAppConfig() {
   // a viewer's toggle would match zero rows and appear to work.
   const [mirrorMedia, setMirrorMedia] = useState(true);
   const [savingMirror, setSavingMirror] = useState(false);
+  const [autoReadReceipts, setAutoReadReceipts] = useState(true);
+  const [savingAutoRead, setSavingAutoRead] = useState(false);
 
   // Own-App Webhook Connection state (Step 1)
   const [hasAccessToken, setHasAccessToken] = useState(false);
@@ -212,7 +214,14 @@ export function WhatsAppConfig() {
 
       // Fetch admin-only webhook-config metadata (never returns app_secret or access_token)
       try {
-        const whRes = await fetch('/api/whatsapp/webhook-config', { method: 'GET' });
+        const [whRes, rrRes] = await Promise.all([
+          fetch('/api/whatsapp/webhook-config', { method: 'GET' }),
+          fetch('/api/whatsapp/config/read-receipts', { method: 'GET' }),
+        ]);
+        if (rrRes.ok) {
+          const rr = await rrRes.json();
+          setAutoReadReceipts(rr.auto_read_receipts !== false);
+        }
         if (whRes.ok) {
           const wh = await whRes.json();
           setHasAppSecret(Boolean(wh.has_app_secret));
@@ -291,6 +300,36 @@ export function WhatsAppConfig() {
     loadedAccountIdRef.current = accountId;
     fetchConfig(accountId);
   }, [authLoading, profileLoading, user?.id, accountId, fetchConfig]);
+
+  async function handleToggleAutoReadReceipts(next: boolean) {
+    if (!config || !accountId || savingAutoRead) return;
+    const previous = autoReadReceipts;
+    setAutoReadReceipts(next);
+    setSavingAutoRead(true);
+    try {
+      const res = await fetch('/api/whatsapp/config/read-receipts', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ auto_read_receipts: next }),
+      });
+      if (!res.ok) {
+        const payload = await res.json().catch(() => null);
+        throw new Error(payload?.error || 'Failed to update setting');
+      }
+      const data = await res.json();
+      setAutoReadReceipts(data.auto_read_receipts !== false);
+    } catch (error) {
+      console.error('Failed to update auto read receipts setting:', error);
+      setAutoReadReceipts(previous);
+      toast.error(
+        error instanceof Error
+          ? error.message
+          : 'Failed to update auto read receipts setting',
+      );
+    } finally {
+      setSavingAutoRead(false);
+    }
+  }
 
   async function handleToggleMirrorMedia(next: boolean) {
     if (!config || !accountId || savingMirror) return;
@@ -1181,6 +1220,22 @@ export function WhatsAppConfig() {
                   onCheckedChange={handleToggleMirrorMedia}
                   disabled={savingMirror || !canEditSettings}
                   aria-label={t('mirrorInbound')}
+                />
+              </div>
+              <div className="mt-3 flex items-center justify-between gap-4 rounded-md border border-border p-3">
+                <div>
+                  <p className="text-sm font-medium text-foreground">
+                    Automatically mark incoming WhatsApp messages as read
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    Send WhatsApp blue ticks immediately when a customer message arrives, without clearing internal CRM unread counts.
+                  </p>
+                </div>
+                <Switch
+                  checked={autoReadReceipts}
+                  onCheckedChange={handleToggleAutoReadReceipts}
+                  disabled={savingAutoRead || !canEditSettings}
+                  aria-label="Automatically mark incoming WhatsApp messages as read"
                 />
               </div>
             </CardContent>

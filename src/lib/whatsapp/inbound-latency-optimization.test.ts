@@ -75,3 +75,22 @@ describe('markMessageAsRead', () => {
     expect(body.typing_indicator).toBeUndefined()
   })
 })
+
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+
+describe('070_whatsapp_auto_read_receipts migration', () => {
+  it('adds auto_read_receipts boolean default true and grants authenticated SELECT', () => {
+    const sql = readFileSync(
+      path.join(process.cwd(), 'supabase/migrations/070_whatsapp_auto_read_receipts.sql'),
+      'utf8',
+    )
+    const rollback = readFileSync(
+      path.join(process.cwd(), 'supabase/rollbacks/070_whatsapp_auto_read_receipts.rollback.sql'),
+      'utf8',
+    )
+    expect(sql).toContain('auto_read_receipts BOOLEAN NOT NULL DEFAULT true')
+    expect(sql).toContain('GRANT SELECT (auto_read_receipts) ON whatsapp_config TO authenticated')
+    expect(rollback).toContain('DROP COLUMN IF EXISTS auto_read_receipts')
+  })
+})

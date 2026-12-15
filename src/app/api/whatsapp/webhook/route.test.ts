@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   dispatchInboundToAiReply: vi.fn(),
   dispatchWebhookEvent: vi.fn(),
   applyMessageStatus: vi.fn(),
+  markMessageAsRead: vi.fn(),
   state: {
     // Result the message upsert's .select() resolves to. A genuine insert
     // returns the row; a replayed delivery conflicts and returns [].
@@ -24,6 +25,8 @@ const h = vi.hoisted(() => ({
     automationCompleted: 0,
     /** whatsapp_config.mirror_inbound_media for the matched row (#466). */
     mirrorInboundMedia: true as boolean | undefined,
+    /** whatsapp_config.auto_read_receipts for the matched row. */
+    autoReadReceipts: true as boolean | undefined,
     /** Objects the inbound-media mirror pushed into chat-media. */
     storageUploads: [] as {
       bucket: string
@@ -69,6 +72,7 @@ vi.mock('@supabase/supabase-js', () => ({
             last_signature_failure_at: null,
             last_inbound_at: null,
             mirror_inbound_media: h.state.mirrorInboundMedia,
+            auto_read_receipts: h.state.autoReadReceipts,
           }
           const makeQ = (columns = '') => {
             let lastVal: unknown = undefined
@@ -265,7 +269,7 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   getMediaUrl: vi.fn(),
   downloadMedia: vi.fn(),
-  markMessageAsRead: vi.fn(async () => {}),
+  markMessageAsRead: h.markMessageAsRead,
 }))
 vi.mock('@/lib/contacts/dedupe', () => ({
   findExistingContact: vi.fn(async () => ({
@@ -1270,5 +1274,54 @@ describe('inbound webhook: first_inbound_message fires once', () => {
     h.state.messageUpsertResult = []
     await runWebhook()
     expect(h.state.firstInboundClaims).toBe(0)
+  })
+})
+
+describe('inbound webhook: instant WhatsApp auto read receipts', () => {
+  beforeEach(() => {
+    h.state.autoReadReceipts = true
+    h.markMessageAsRead.mockReset()
+    h.markMessageAsRead.mockResolvedValue(undefined)
+  })
+
+  it('sends markMessageAsRead immediately after validation and keeps internal unread bump', async () => {
+    await runWebhook()
+
+    expect(h.markMessageAsRead).toHaveBeenCalledTimes(1)
+    expect(h.markMessageAsRead).toHaveBeenCalledWith({
+      phoneNumberId: 'pn-1',
+      accessToken: 'plain-token',
+      messageId: 'wamid.TEST1',
+    })
+    // Must fire BEFORE Flows/AI dispatch (not waiting for AI or automations)
+    const readOrder = h.markMessageAsRead.mock.invocationCallOrder[0]
+    const flowsOrder = h.dispatchInboundToFlows.mock.invocationCallOrder[0]
+    expect(readOrder).toBeLessThan(flowsOrder)
+
+    // Internal CRM unread count still increments normally
+    expect(h.state.rpcCalls).toEqual([
+      expect.objectContaining({ name: 'bump_conversation_on_inbound' }),
+    ])
+  })
+
+  it('skips markMessageAsRead when organization disables auto_read_receipts', async () => {
+    h.state.autoReadReceipts = false
+    await runWebhook()
+
+    expect(h.markMessageAsRead).not.toHaveBeenCalled()
+    expect(h.state.upsertCalls).toHaveLength(1)
+    expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not block message persistence or downstream processing if markMessageAsRead fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    h.markMessageAsRead.mockRejectedValue(new Error('Meta 500'))
+    await runWebhook()
+
+    expect(h.state.upsertCalls).toHaveLength(1)
+    expect(h.state.rpcCalls).toHaveLength(1)
+    expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
   })
 })

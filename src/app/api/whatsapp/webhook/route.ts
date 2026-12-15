@@ -605,44 +605,51 @@ async function processWebhook(
 
       const config = configRows[0]
 
-      if (isStaleOrNull(config.last_inbound_at, ONE_MINUTE_MS)) {
-        try {
-          await supabaseAdmin()
-            .from('whatsapp_config')
-            .update({ last_inbound_at: new Date().toISOString() })
-            .eq('id', config.id)
-        } catch {
-          // best-effort
-        }
-      }
+      const lastInboundUpdatePromise = isStaleOrNull(config.last_inbound_at, ONE_MINUTE_MS)
+        ? Promise.resolve(
+            supabaseAdmin()
+              .from('whatsapp_config')
+              .update({ last_inbound_at: new Date().toISOString() })
+              .eq('id', config.id),
+          ).catch(() => {
+            // best-effort
+          })
+        : Promise.resolve()
 
       const decryptedAccessToken = config.access_token
         ? decrypt(config.access_token)
         : null
 
-      for (let i = 0; i < value.messages.length; i++) {
-        const message = value.messages[i]
-        const contact = value.contacts[i] || value.contacts[0]
+      const inboundMessages = value.messages
+      const inboundContacts = value.contacts
+      const processMessagesPromise = (async () => {
+        for (let i = 0; i < inboundMessages.length; i++) {
+          const message = inboundMessages[i]
+          const contact = inboundContacts[i] || inboundContacts[0]
 
-        await processMessage(
-          message,
-          contact,
-          // Tenancy — drives every contact / conversation lookup
-          // and the engines' active-row dispatch.
-          config.account_id,
-          // Audit / sender-of-record — used as the user_id on row
-          // inserts that need it for NOT NULL FK compliance. Always
-          // the admin who saved the WhatsApp config.
-          config.user_id,
-          decryptedAccessToken,
-          // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
-          // read before migration 039 lands would have it undefined,
-          // and losing attachments is the failure mode worth avoiding.
-          config.mirror_inbound_media !== false,
-          phoneNumberId,
-          perf,
-        )
-      }
+          await processMessage(
+            message,
+            contact,
+            // Tenancy — drives every contact / conversation lookup
+            // and the engines' active-row dispatch.
+            config.account_id,
+            // Audit / sender-of-record — used as the user_id on row
+            // inserts that need it for NOT NULL FK compliance. Always
+            // the admin who saved the WhatsApp config.
+            config.user_id,
+            decryptedAccessToken,
+            // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
+            // read before migration 039 lands would have it undefined,
+            // and losing attachments is the failure mode worth avoiding.
+            config.mirror_inbound_media !== false,
+            phoneNumberId,
+            perf,
+            config.auto_read_receipts !== false,
+          )
+        }
+      })()
+
+      await Promise.all([lastInboundUpdatePromise, processMessagesPromise])
     }
   }
 }
@@ -830,6 +837,7 @@ async function processMessage(
   mirrorMedia: boolean,
   phoneNumberId?: string,
   perf?: PerfTracker,
+  autoReadReceipts = true,
 ) {
   // Phone number OR business-scoped user ID — Meta sends only the
   // latter for a sender who has adopted a WhatsApp username (#519).
@@ -845,83 +853,114 @@ async function processMessage(
     return
   }
 
-  // Find or create contact
-  const contactOutcome = await findOrCreateContact(
-    accountId,
-    configOwnerUserId,
-    identity
-  )
-  if (!contactOutcome) return
-  const contactRecord = contactOutcome.contact
+  // Trigger instant read receipt (blue ticks) immediately after webhook
+  // authentication, tenant identification, and message validation —
+  // before contact/conversation resolution, media downloads, DB writes,
+  // Flows, Automations, or AI. Runs concurrently and never blocks or throws.
+  const shouldSendInstantRead =
+    autoReadReceipts &&
+    Boolean(phoneNumberId && accessToken) &&
+    Boolean(message.id) &&
+    message.type !== 'reaction' &&
+    typeof markMessageAsRead === 'function'
 
-  // Find or create conversation
-  const convResult = await findOrCreateConversation(
-    accountId,
-    configOwnerUserId,
-    contactRecord.id
-  )
-  if (!convResult) return
-  const conversation = convResult.conversation
+  const instantReadPromise = shouldSendInstantRead
+    ? (perf
+        ? perf.measure('instant_read_receipt', () =>
+            markMessageAsRead({
+              phoneNumberId: phoneNumberId!,
+              accessToken: accessToken!,
+              messageId: message.id,
+            }),
+          )
+        : markMessageAsRead({
+            phoneNumberId: phoneNumberId!,
+            accessToken: accessToken!,
+            messageId: message.id,
+          })
+      ).catch((err) => {
+        console.warn('[webhook] instant markMessageAsRead failed (continuing):', err)
+      })
+    : Promise.resolve()
 
-  // Emit conversation.created as soon as the thread is opened — BEFORE
-  // the reaction short-circuit below — so a conversation first opened by
-  // a reaction still fires the event, and a subscriber always sees the
-  // thread open before its first message.received.
-  if (convResult.created) {
-    await dispatchWebhookEvent(supabaseAdmin(), accountId, 'conversation.created', {
-      conversation_id: conversation.id,
-      contact_id: contactRecord.id,
-    })
-  }
+  try {
+    // Find or create contact & conversation
+    const contactOutcome = await (perf
+      ? perf.measure('contact_resolution', () =>
+          findOrCreateContact(accountId, configOwnerUserId, identity),
+        )
+      : findOrCreateContact(accountId, configOwnerUserId, identity))
+    if (!contactOutcome) return
+    const contactRecord = contactOutcome.contact
 
-  // Reactions short-circuit here — they aren't messages. We never insert
-  // into `messages`, never bump unread_count, never update last_message_text.
-  // Done before parseMessageContent so the media-URL fetch is skipped.
-  if (message.type === 'reaction') {
-    await handleReaction(message, conversation.id, contactRecord.id)
-    return
-  }
+    const convResult = await (perf
+      ? perf.measure('conversation_resolution', () =>
+          findOrCreateConversation(accountId, configOwnerUserId, contactRecord.id),
+        )
+      : findOrCreateConversation(accountId, configOwnerUserId, contactRecord.id))
+    if (!convResult) return
+    const conversation = convResult.conversation
 
-  if (
-    await handleMessageEditOrRevoke(
-      supabaseAdmin(),
-      accountId,
-      message as unknown as Record<string, unknown>,
-    )
-  ) {
-    return
-  }
+    // Start conversation.created webhook concurrently so it doesn't delay
+    // message persistence / Inbox Realtime; awaited before message.received.
+    const convCreatedPromise = convResult.created
+      ? dispatchWebhookEvent(supabaseAdmin(), accountId, 'conversation.created', {
+          conversation_id: conversation.id,
+          contact_id: contactRecord.id,
+        })
+      : Promise.resolve()
 
-  // Parse message content based on type
-  const {
-    contentText,
-    mediaUrl,
-    mediaType,
-    interactiveReplyId,
-    errorCode,
-    errorTitle,
-    errorDetails,
-  } = await parseMessageContent(
-    message,
-    accessToken,
-    mirrorMedia ? { accountId } : null
-  )
-
-  // Resolve swipe-reply context if present. A missing parent is fine —
-  // we just store NULL and the UI renders the message without a quote.
-  let replyToInternalId: string | null = null
-  if (message.context?.id) {
-    replyToInternalId = await lookupInternalIdByMetaId(
-      message.context.id,
-      conversation.id
-    )
-    if (!replyToInternalId) {
-      console.warn(
-        '[webhook] reply context parent not found:',
-        message.context.id
-      )
+    // Reactions short-circuit here — they aren't messages. We never insert
+    // into `messages`, never bump unread_count, never update last_message_text.
+    // Done before parseMessageContent so the media-URL fetch is skipped.
+    if (message.type === 'reaction') {
+      await Promise.all([
+        convCreatedPromise,
+        handleReaction(message, conversation.id, contactRecord.id),
+      ])
+      return
     }
-  }
+
+    if (
+      await handleMessageEditOrRevoke(
+        supabaseAdmin(),
+        accountId,
+        message as unknown as Record<string, unknown>,
+      )
+    ) {
+      await convCreatedPromise
+      return
+    }
+
+    // Parse message content and resolve optional swipe-reply parent in parallel.
+    const [parsedContent, replyToInternalId] = await Promise.all([
+      parseMessageContent(
+        message,
+        accessToken,
+        mirrorMedia ? { accountId } : null,
+      ),
+      message.context?.id
+        ? lookupInternalIdByMetaId(message.context.id, conversation.id).then((id) => {
+            if (!id) {
+              console.warn(
+                '[webhook] reply context parent not found:',
+                message.context!.id,
+              )
+            }
+            return id
+          })
+        : Promise.resolve(null),
+    ])
+
+    const {
+      contentText,
+      mediaUrl,
+      mediaType,
+      interactiveReplyId,
+      errorCode,
+      errorTitle,
+      errorDetails,
+    } = parsedContent
 
   // Insert message — field names MUST match the messages table schema
   // (see supabase/migrations/001_initial_schema.sql):
@@ -956,40 +995,53 @@ async function processMessage(
   // ONLY on a genuine first insert — an empty result means this delivery
   // was a replay. This is the single idempotency boundary that must sit
   // BEFORE the unread bump and all downstream fan-out below (issue #367).
-  const { data: insertedRows, error: msgError } = await supabaseAdmin()
-    .from('messages')
-    .upsert(
-      {
-        conversation_id: conversation.id,
-        sender_type: 'customer',
-        content_type: contentType,
-        content_text: contentText,
-        media_url: mediaUrl,
-        // Meta's MIME type for the attachment (migration 039). Was
-        // discarded before, which forced the download path to guess an
-        // extension from the fetched blob — impossible to do until the
-        // bytes had already been fetched successfully.
-        media_type: mediaType,
-        message_id: message.id,
-        status: 'delivered',
-        created_at: receivedAt,
-        reply_to_message_id: replyToInternalId,
-        // Only populated for content_type='interactive'. Migration 010 added
-        // the column; null for every other content_type so existing inserts
-        // behave identically.
-        interactive_reply_id: interactiveReplyId,
-        // Non-null only for a `type: 'unsupported'` delivery, where they
-        // hold Meta's reason. Inbound rows are never status='failed', so
-        // the thread's delivery-failure banner (which gates on that) is
-        // unaffected; these are here so the reason survives and can be
-        // queried.
-        error_code: errorCode,
-        error_title: errorTitle,
-        error_details: errorDetails,
-      },
-      { onConflict: 'conversation_id,message_id', ignoreDuplicates: true }
-    )
-    .select('id')
+  const { data: insertedRows, error: msgError } = await (perf
+    ? perf.measure('message_upsert', () =>
+        supabaseAdmin()
+          .from('messages')
+          .upsert(
+            {
+              conversation_id: conversation.id,
+              sender_type: 'customer',
+              content_type: contentType,
+              content_text: contentText,
+              media_url: mediaUrl,
+              media_type: mediaType,
+              message_id: message.id,
+              status: 'delivered',
+              created_at: receivedAt,
+              reply_to_message_id: replyToInternalId,
+              interactive_reply_id: interactiveReplyId,
+              error_code: errorCode,
+              error_title: errorTitle,
+              error_details: errorDetails,
+            },
+            { onConflict: 'conversation_id,message_id', ignoreDuplicates: true }
+          )
+          .select('id'),
+      )
+    : supabaseAdmin()
+        .from('messages')
+        .upsert(
+          {
+            conversation_id: conversation.id,
+            sender_type: 'customer',
+            content_type: contentType,
+            content_text: contentText,
+            media_url: mediaUrl,
+            media_type: mediaType,
+            message_id: message.id,
+            status: 'delivered',
+            created_at: receivedAt,
+            reply_to_message_id: replyToInternalId,
+            interactive_reply_id: interactiveReplyId,
+            error_code: errorCode,
+            error_title: errorTitle,
+            error_details: errorDetails,
+          },
+          { onConflict: 'conversation_id,message_id', ignoreDuplicates: true }
+        )
+        .select('id'))
 
   if (msgError) {
     console.error('Error inserting message:', msgError)
@@ -1033,7 +1085,7 @@ async function processMessage(
   // Automatic round-robin lead assignment (default OFF per workspace).
   // Runs before flows/automations/AI so they see any new assignment,
   // and never throws or blocks message processing.
-  const assignResult = await maybeAutoAssignConversation({
+  await maybeAutoAssignConversation({
     admin: supabaseAdmin(),
     accountId,
     conversationId: conversation.id,
@@ -1043,41 +1095,6 @@ async function processMessage(
   })
 
   const inboundText = contentText ?? message.text?.body ?? ''
-  const effectiveAssignedAgentId =
-    conversation.assigned_agent_id ?? assignResult.assignedAgentId ?? null
-
-  // Send Mark as Read (blue ticks) as early as safely possible for
-  // AI-managed conversations without waiting for Flows/Automations/AI
-  // context retrieval. Never mark human-managed or AI-disabled threads
-  // as read automatically. Awaited before processMessage returns so
-  // serverless `after()` keeps the request alive.
-  const shouldEarlyMarkRead =
-    Boolean(phoneNumberId && accessToken) &&
-    typeof markMessageAsRead === 'function' &&
-    Boolean(aiConfig?.autoReplyEnabled) &&
-    !effectiveAssignedAgentId &&
-    !conversation.ai_autoreply_disabled &&
-    !interactiveReplyId &&
-    Boolean(inboundText.trim())
-
-  const markReadPromise = shouldEarlyMarkRead
-    ? (perf
-        ? perf.measure('mark_as_read', () =>
-            markMessageAsRead({
-              phoneNumberId: phoneNumberId!,
-              accessToken: accessToken!,
-              messageId: message.id,
-            }),
-          )
-        : markMessageAsRead({
-            phoneNumberId: phoneNumberId!,
-            accessToken: accessToken!,
-            messageId: message.id,
-          })
-      ).catch((err) => {
-        console.warn('[webhook] markMessageAsRead failed (continuing):', err)
-      })
-    : Promise.resolve()
 
   // ============================================================
   // Flow runner dispatch.
@@ -1225,18 +1242,20 @@ async function processMessage(
     })
   }
 
-  // Ensure early mark-as-read promise settles inside `after()` alongside
-  // public webhook delivery.
-  await Promise.all([
-    markReadPromise,
-    dispatchWebhookEvent(supabaseAdmin(), accountId, 'message.received', {
-      conversation_id: conversation.id,
-      contact_id: contactRecord.id,
-      whatsapp_message_id: message.id,
-      content_type: contentType,
-      text: contentText,
-    }),
-  ])
+  // Ensure conversation.created settles before message.received.
+  await convCreatedPromise
+  await dispatchWebhookEvent(supabaseAdmin(), accountId, 'message.received', {
+    conversation_id: conversation.id,
+    contact_id: contactRecord.id,
+    whatsapp_message_id: message.id,
+    content_type: contentType,
+    text: contentText,
+  })
+  } finally {
+    // Guarantee instant read receipt settles inside `after()` even on
+    // early returns (reactions, duplicates, etc.).
+    await instantReadPromise
+  }
 }
 
 async function parseMessageContent(

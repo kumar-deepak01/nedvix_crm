@@ -38,6 +38,7 @@ vi.mock('@/lib/whatsapp/encryption', () => ({
 vi.mock('@/lib/whatsapp/meta-api', () => ({
   getMediaUrl: h.getMediaUrl,
   downloadMedia: h.downloadMedia,
+  markMessageAsRead: vi.fn(async () => {}),
 }))
 
 vi.mock('@/lib/whatsapp/mirror-inbound-media', () => ({
