@@ -4,7 +4,7 @@ import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
 import { generateReply } from './generate'
 import { buildSystemPrompt } from './defaults'
-import { buildHandoffSummary, isOrdinaryDeferralOrAck } from './handoff'
+import { buildHandoffSummary } from './handoff'
 import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
 import {
@@ -304,10 +304,7 @@ export async function dispatchInboundToAiReply(
       usage,
     })
 
-    const isOrdinaryDeferral = isOrdinaryDeferralOrAck(latestText)
-    const shouldHandoff = handoff && !isOrdinaryDeferral
-
-    if (shouldHandoff) {
+    if (handoff) {
       // The model can't (or shouldn't) answer — stop auto-replying on
       // this thread and hand it to a human. We (a) pause the bot here
       // (sticky until re-enabled), (b) route the conversation to the
@@ -337,9 +334,7 @@ export async function dispatchInboundToAiReply(
 
     if (!text.trim()) {
       console.warn(
-        handoff && isOrdinaryDeferral
-          ? `[ai auto-reply] suppressed premature handoff on ordinary deferral for conversation ${conversationId}`
-          : `[ai auto-reply] provider returned empty text without handoff for conversation ${conversationId}`,
+        `[ai auto-reply] provider returned empty text without handoff for conversation ${conversationId}`,
       )
       return
     }

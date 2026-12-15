@@ -512,35 +512,10 @@ describe('dispatchInboundToAiReply — voice message understanding', () => {
     expect(h.engineSendText).not.toHaveBeenCalled()
   })
 
-  it('does not prematurely hand off on ordinary deferrals like "Yes but not today." at reply 11 of 50', async () => {
-    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyMaxPerConversation: 50 }))
-    h.state.conv = {
-      assigned_agent_id: null,
-      ai_autoreply_disabled: false,
-      ai_reply_count: 11,
-    }
-    h.buildConversationContext.mockResolvedValue([
-      { role: 'user', content: 'Yes but not today.' },
-    ])
-    h.generateReply.mockResolvedValue({
-      text: 'No problem! Let me know what day works best for you.',
-      handoff: true,
-    })
-    await dispatchInboundToAiReply(ARGS)
-    expect(h.state.updatePayload).toBeNull()
-    expect(h.state.rpcCalls).toEqual([
-      {
-        name: 'claim_ai_reply_slot',
-        args: { conversation_id: 'conv-1', max_replies: 50 },
-      },
-    ])
-    expect(h.engineSendText).toHaveBeenCalledTimes(1)
-  })
-
-  it('preserves legitimate handoff when customer explicitly requests human assistance', async () => {
+  it('allows AI-driven handoff when the model emits [[HANDOFF]]', async () => {
     h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyMaxPerConversation: 50 }))
     h.buildConversationContext.mockResolvedValue([
-      { role: 'user', content: 'Please connect me to a human, not today' },
+      { role: 'user', content: 'Please connect me to a human' },
     ])
     h.generateReply.mockResolvedValue({ text: '', handoff: true })
     await dispatchInboundToAiReply(ARGS)
