@@ -22,9 +22,13 @@ import {
   type CalendarMeetingMode,
 } from "@/lib/calendar/types";
 import {
-  renderAppointmentTemplate,
+  buildMeetingLinkLabel,
+  buildMeetingLinkSection,
+  renderAppointmentNotificationMessage,
   type AppointmentMessageTemplate,
 } from "@/lib/calendar/notifications";
+import { format12HourTime, validateMeetingUrl } from "@/lib/calendar/validation";
+import { Time12HourPicker } from "./time-12h-picker";
 
 export interface ContactScheduleDraft {
   enabled: boolean;
@@ -127,6 +131,7 @@ interface ContactScheduleFieldsProps {
   organizationName?: string;
   bookingSettings?: CalendarBookingSettings;
   templates?: AppointmentMessageTemplate[];
+  autoIncludeMeetingLink?: boolean;
   whatsappStatus?: {
     connected: boolean;
     phone_number_id: string | null;
@@ -145,6 +150,7 @@ export function ContactScheduleFields({
   organizationName,
   bookingSettings,
   templates = [],
+  autoIncludeMeetingLink = true,
   whatsappStatus,
 }: ContactScheduleFieldsProps) {
   // Initialize default event type when loaded
@@ -167,8 +173,15 @@ export function ContactScheduleFields({
   const computedEndTime = useMemo(() => {
     const range = computeDraftIsoRange(draft);
     if (!range) return "—";
+    const start = new Date(range.startIso);
     const end = new Date(range.endIso);
-    return `${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`;
+    const end24 = `${String(end.getHours()).padStart(2, "0")}:${String(end.getMinutes()).padStart(2, "0")}`;
+    const formatted = format12HourTime(end24);
+    const crossesMidnight =
+      end.getFullYear() !== start.getFullYear() ||
+      end.getMonth() !== start.getMonth() ||
+      end.getDate() !== start.getDate();
+    return crossesMidnight ? `${formatted} (+1 day)` : formatted;
   }, [draft]);
 
   const handleTypeChange = (nextTypeId: string) => {
@@ -213,6 +226,7 @@ export function ContactScheduleFields({
       ) ?? activeCreatedTemplates[0];
     if (!tpl) return "";
     const selectedType = eventTypes.find((et) => et.id === draft.event_type_id);
+    const eventTypeName = selectedType?.name || "Appointment";
     const selectedMember = members.find(
       (m) => m.user_id === draft.assigned_user_id,
     );
@@ -220,33 +234,49 @@ export function ContactScheduleFields({
     const firstName = cName.split(/\s+/)[0] || cName;
     const range = computeDraftIsoRange(draft);
     const dur = resolveDraftDurationMinutes(draft);
-    return renderAppointmentTemplate(tpl.body, {
-      "contact.name": cName,
-      "contact.first_name": firstName,
-      "contact.phone": contactPhone || "",
-      "contact.email": "",
-      "meeting.title": draft.title || `Meeting with ${cName}`,
-      "meeting.type": selectedType?.name || "Appointment",
-      "meeting.date": draft.date,
-      "meeting.time": draft.start_time,
-      "meeting.end_time": range
-        ? `${String(new Date(range.endIso).getHours()).padStart(2, "0")}:${String(new Date(range.endIso).getMinutes()).padStart(2, "0")}`
-        : "",
-      "meeting.duration": `${dur} min`,
-      "meeting.timezone": draft.timezone,
-      "meeting.mode": draft.meeting_mode,
-      "meeting.link": draft.meeting_link || "",
-      "meeting.location": draft.location || "",
-      "meeting.status": "scheduled",
-      "meeting.previous_date": "",
-      "meeting.previous_time": "",
-      "counsellor.name":
-        selectedMember?.full_name || selectedMember?.email || "Our Team",
-      "agent.name":
-        selectedMember?.full_name || selectedMember?.email || "Our Team",
-      "organization.name": organizationName || "Our Team",
-      "organization.website": "",
-      "organization.phone": "",
+    const end24 = range
+      ? `${String(new Date(range.endIso).getHours()).padStart(2, "0")}:${String(new Date(range.endIso).getMinutes()).padStart(2, "0")}`
+      : "";
+    const urlCheck = validateMeetingUrl(draft.meeting_link);
+    const safeLink =
+      draft.meeting_mode === "online" && urlCheck.ok && urlCheck.url
+        ? urlCheck.url
+        : "";
+    return renderAppointmentNotificationMessage({
+      templateBody: tpl.body,
+      autoIncludeMeetingLink,
+      variables: {
+        "contact.name": cName,
+        "contact.first_name": firstName,
+        "contact.phone": contactPhone || "",
+        "contact.email": "",
+        "meeting.title": draft.title || `Meeting with ${cName}`,
+        "meeting.type": eventTypeName,
+        "meeting.date": draft.date,
+        "meeting.time": format12HourTime(draft.start_time),
+        "meeting.end_time": end24 ? format12HourTime(end24) : "",
+        "meeting.duration": `${dur} min`,
+        "meeting.timezone": draft.timezone,
+        "meeting.mode": draft.meeting_mode,
+        "meeting.link": safeLink,
+        "meeting.link_label": buildMeetingLinkLabel(eventTypeName),
+        "meeting.link_section": buildMeetingLinkSection({
+          eventTypeName,
+          meetingMode: draft.meeting_mode,
+          meetingLink: safeLink,
+        }),
+        "meeting.location": draft.location || "",
+        "meeting.status": "scheduled",
+        "meeting.previous_date": "",
+        "meeting.previous_time": "",
+        "counsellor.name":
+          selectedMember?.full_name || selectedMember?.email || "Our Team",
+        "agent.name":
+          selectedMember?.full_name || selectedMember?.email || "Our Team",
+        "organization.name": organizationName || "Our Team",
+        "organization.website": "",
+        "organization.phone": "",
+      },
     }).rendered;
   }, [
     activeCreatedTemplates,
@@ -256,6 +286,7 @@ export function ContactScheduleFields({
     contactLabel,
     contactPhone,
     organizationName,
+    autoIncludeMeetingLink,
   ]);
 
   return (
@@ -390,16 +421,16 @@ export function ContactScheduleFields({
             </div>
 
             <div>
-              <Label htmlFor="sched-time" className="text-xs text-muted-foreground">
+              <Label className="text-xs text-muted-foreground">
                 Start Time *
               </Label>
-              <Input
-                id="sched-time"
-                type="time"
-                value={draft.start_time}
-                onChange={(e) => onChange({ start_time: e.target.value })}
-                className="mt-1 h-9 w-full text-xs"
-              />
+              <div className="mt-1">
+                <Time12HourPicker
+                  value={draft.start_time}
+                  onChange={(v) => onChange({ start_time: v })}
+                  idPrefix="sched-start"
+                />
+              </div>
             </div>
 
             <div>

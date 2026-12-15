@@ -86,6 +86,7 @@ export function ContactDetailView({
   const [members, setMembers] = useState<CalendarAssignedMember[]>([]);
   const [bookingSettings, setBookingSettings] = useState<CalendarBookingSettings | undefined>(undefined);
   const [notifTemplates, setNotifTemplates] = useState<AppointmentMessageTemplate[]>([]);
+  const [autoIncludeMeetingLink, setAutoIncludeMeetingLink] = useState<boolean>(true);
   const [whatsappStatus, setWhatsappStatus] = useState<{
     connected: boolean;
     phone_number_id: string | null;
@@ -117,6 +118,11 @@ export function ContactDetailView({
         if (setData?.settings) setBookingSettings(setData.settings);
         if (notifData?.templates) setNotifTemplates(notifData.templates);
         if (notifData?.whatsapp) setWhatsappStatus(notifData.whatsapp);
+        const createdRule = (notifData?.rules ?? []).find(
+          (r: { trigger_type: string; auto_include_meeting_link?: boolean }) =>
+            r.trigger_type === 'appointment.created',
+        );
+        setAutoIncludeMeetingLink(createdRule?.auto_include_meeting_link !== false);
       })
       .catch(() => {});
   }, [open, contactId, user?.id]);
@@ -683,6 +689,7 @@ export function ContactDetailView({
                         organizationName={account?.name}
                         bookingSettings={bookingSettings}
                         templates={notifTemplates}
+                        autoIncludeMeetingLink={autoIncludeMeetingLink}
                         whatsappStatus={whatsappStatus}
                       />
                       {scheduleDraft.enabled && (
@@ -717,6 +724,7 @@ export function ContactDetailView({
                       organizationName={account?.name}
                       bookingSettings={bookingSettings}
                       templates={notifTemplates}
+                      autoIncludeMeetingLink={autoIncludeMeetingLink}
                       whatsappStatus={whatsappStatus}
                     />
                     {scheduleDraft.enabled && (

@@ -5,6 +5,7 @@ import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { requireWorkspaceWhatsAppToken } from "@/lib/whatsapp/require-token";
 import { sendMessageToConversation, SendMessageError } from "@/lib/whatsapp/send-message";
 import { resolveContactSendTarget } from "@/lib/whatsapp/wa-identity";
+import { validateMeetingUrl } from "./validation";
 import type { CalendarEvent } from "./types";
 
 export const APPOINTMENT_NOTIFICATION_TRIGGERS = [
@@ -57,6 +58,7 @@ export interface AppointmentNotificationRule {
   template_id: string | null;
   fallback_meta_template_name: string | null;
   fallback_meta_template_language: string | null;
+  auto_include_meeting_link?: boolean;
   updated_at: string;
 }
 
@@ -97,6 +99,8 @@ export const ALLOWED_TEMPLATE_VARIABLES = [
   "meeting.timezone",
   "meeting.mode",
   "meeting.link",
+  "meeting.link_label",
+  "meeting.link_section",
   "meeting.location",
   "meeting.status",
   "meeting.previous_date",
@@ -154,6 +158,51 @@ export function renderAppointmentTemplate(
   return { rendered: rendered.trim(), unresolvedVars: unresolved };
 }
 
+export function buildMeetingLinkLabel(eventTypeName: string): string {
+  const clean = eventTypeName?.trim() || "Appointment";
+  return /link$/i.test(clean) ? clean : `${clean} Link`;
+}
+
+export function buildMeetingLinkSection(args: {
+  eventTypeName: string;
+  meetingMode: string;
+  meetingLink: string | null | undefined;
+}): string {
+  if (args.meetingMode !== "online") return "";
+  const urlCheck = validateMeetingUrl(args.meetingLink);
+  if (!urlCheck.ok || !urlCheck.url) return "";
+  const label = buildMeetingLinkLabel(args.eventTypeName);
+  return `🔗 *${label}:*\n${urlCheck.url}\n\nPlease join using the above link at the scheduled time.`;
+}
+
+/**
+ * Shared deterministic renderer used by BOTH live previews and outbound
+ * WhatsApp delivery. Prevents unresolved placeholders and optionally
+ * appends `meeting.link_section` when `autoIncludeMeetingLink` is enabled
+ * and the template does not already include a meeting link variable.
+ */
+export function renderAppointmentNotificationMessage(args: {
+  templateBody: string;
+  variables: Record<string, string>;
+  autoIncludeMeetingLink?: boolean;
+}): { rendered: string; unresolvedVars: string[] } {
+  const base = renderAppointmentTemplate(args.templateBody, args.variables);
+  const linkSection = args.variables["meeting.link_section"]?.trim() ?? "";
+  const linkUrl = args.variables["meeting.link"]?.trim() ?? "";
+  const alreadyHasLinkVar =
+    /\{\{\s*meeting\.(link|link_section)\s*\}\}/.test(args.templateBody) ||
+    (linkUrl.length > 0 && base.rendered.includes(linkUrl));
+
+  let finalBody = base.rendered;
+  if (args.autoIncludeMeetingLink && linkSection && !alreadyHasLinkVar) {
+    finalBody = `${finalBody}\n\n${linkSection}`.trim();
+  }
+  // Collapse 3+ consecutive newlines (e.g. when optional link_section is empty)
+  finalBody = finalBody.replace(/\n{3,}/g, "\n\n").trim();
+
+  return { rendered: finalBody, unresolvedVars: base.unresolvedVars };
+}
+
 function formatDateTimeInTz(
   iso: string,
   timeZone: string,
@@ -173,7 +222,7 @@ function formatDateTimeInTz(
     }
     return new Intl.DateTimeFormat("en-US", {
       timeZone,
-      hour: "numeric",
+      hour: "2-digit",
       minute: "2-digit",
       hour12: true,
     }).format(date);
@@ -189,6 +238,11 @@ export function buildAppointmentTemplateVariables(args: {
 }): Record<string, string> {
   const { event, organizationName, previousStartAt } = args;
   const tz = event.timezone || "UTC";
+  const eventTypeName =
+    event.event_type?.name ||
+    event.event_type_slug
+      .replace(/_/g, " ")
+      .replace(/\b\w/g, (c) => c.toUpperCase());
   const contactName = event.contact?.name?.trim() || event.contact?.phone || "Customer";
   const firstName = contactName.split(/\s+/)[0] || contactName;
   const durationMins = Math.max(
@@ -201,6 +255,8 @@ export function buildAppointmentTemplateVariables(args: {
     event.assigned_user?.full_name?.trim() ||
     event.assigned_user?.email ||
     "Our Team";
+  const urlCheck = validateMeetingUrl(event.meeting_link);
+  const safeLink = event.meeting_mode === "online" && urlCheck.ok && urlCheck.url ? urlCheck.url : "";
 
   return {
     "contact.name": contactName,
@@ -208,7 +264,7 @@ export function buildAppointmentTemplateVariables(args: {
     "contact.phone": event.contact?.phone || "",
     "contact.email": event.contact?.email || "",
     "meeting.title": event.title,
-    "meeting.type": event.event_type?.name || event.event_type_slug,
+    "meeting.type": eventTypeName,
     "meeting.date": formatDateTimeInTz(event.start_at, tz, "date"),
     "meeting.time": event.all_day
       ? "All day"
@@ -219,7 +275,13 @@ export function buildAppointmentTemplateVariables(args: {
     "meeting.duration": `${durationMins} min`,
     "meeting.timezone": tz,
     "meeting.mode": event.meeting_mode,
-    "meeting.link": event.meeting_link || "",
+    "meeting.link": safeLink,
+    "meeting.link_label": buildMeetingLinkLabel(eventTypeName),
+    "meeting.link_section": buildMeetingLinkSection({
+      eventTypeName,
+      meetingMode: event.meeting_mode,
+      meetingLink: safeLink,
+    }),
     "meeting.location": event.location || "",
     "meeting.status": event.status.replace("_", " "),
     "meeting.previous_date": previousStartAt
@@ -252,7 +314,7 @@ export async function listAppointmentTemplatesAndRules(ctx: AccountContext): Pro
     ctx.supabase
       .from("appointment_notification_rules")
       .select(
-        "id, account_id, trigger_type, is_enabled, default_send_on_schedule, template_id, fallback_meta_template_name, fallback_meta_template_language, updated_at",
+        "id, account_id, trigger_type, is_enabled, default_send_on_schedule, template_id, auto_include_meeting_link, fallback_meta_template_name, fallback_meta_template_language, updated_at",
       )
       .eq("account_id", ctx.accountId)
       .order("trigger_type", { ascending: true }),
@@ -277,7 +339,7 @@ export async function listAppointmentTemplatesAndRules(ctx: AccountContext): Pro
       ctx.supabase
         .from("appointment_notification_rules")
         .select(
-          "id, account_id, trigger_type, is_enabled, default_send_on_schedule, template_id, fallback_meta_template_name, fallback_meta_template_language, updated_at",
+          "id, account_id, trigger_type, is_enabled, default_send_on_schedule, template_id, auto_include_meeting_link, fallback_meta_template_name, fallback_meta_template_language, updated_at",
         )
         .eq("account_id", ctx.accountId)
         .order("trigger_type", { ascending: true }),
@@ -490,7 +552,12 @@ export async function dispatchAppointmentNotification(args: {
     organizationName: ctx.account.name,
     previousStartAt,
   });
-  const { rendered } = renderAppointmentTemplate(template.body, variables);
+  const autoIncludeLink = rule?.auto_include_meeting_link ?? true;
+  const { rendered } = renderAppointmentNotificationMessage({
+    templateBody: template.body,
+    variables,
+    autoIncludeMeetingLink: autoIncludeLink,
+  });
 
   const windowOpen = isCustomerServiceWindowOpen(conversation?.last_inbound_at);
   if (!windowOpen || !conversation) {

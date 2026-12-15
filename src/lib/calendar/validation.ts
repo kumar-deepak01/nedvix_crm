@@ -235,3 +235,64 @@ export function toFullCalendarAllDayEnd(endAtIso: string): string {
   const next = new Date(Date.UTC(y, m - 1, d + 1));
   return next.toISOString().slice(0, 10);
 }
+
+export interface Time12HourParts {
+  hour12: string; // "01".."12"
+  minute: string; // "00".."59"
+  period: "AM" | "PM";
+}
+
+export function to12HourParts(hhmm24: string): Time12HourParts {
+  const [rawH, rawM] = (hhmm24 || "09:00").split(":");
+  const h24 = Number(rawH);
+  const m = Number(rawM);
+  const safeH = Number.isInteger(h24) && h24 >= 0 && h24 <= 23 ? h24 : 9;
+  const safeM = Number.isInteger(m) && m >= 0 && m <= 59 ? m : 0;
+
+  const period: "AM" | "PM" = safeH >= 12 ? "PM" : "AM";
+  const h12Num = safeH % 12 === 0 ? 12 : safeH % 12;
+  return {
+    hour12: String(h12Num).padStart(2, "0"),
+    minute: String(safeM).padStart(2, "0"),
+    period,
+  };
+}
+
+export function to24HourString(parts: Time12HourParts): string {
+  const h12 = Math.min(Math.max(Number(parts.hour12) || 12, 1), 12);
+  const m = Math.min(Math.max(Number(parts.minute) || 0, 0), 59);
+  let h24: number;
+  if (parts.period === "AM") {
+    h24 = h12 === 12 ? 0 : h12;
+  } else {
+    h24 = h12 === 12 ? 12 : h12 + 12;
+  }
+  return `${String(h24).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+}
+
+export function format12HourTime(hhmm24: string): string {
+  const { hour12, minute, period } = to12HourParts(hhmm24);
+  return `${hour12}:${minute} ${period}`;
+}
+
+export function validateMeetingUrl(
+  rawUrl: string | null | undefined,
+): { ok: true; url: string | null } | { ok: false; error: string } {
+  const trimmed = rawUrl?.trim() ?? "";
+  if (!trimmed) return { ok: true, url: null };
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return {
+        ok: false,
+        error: "Meeting URL must use https:// or http://.",
+      };
+    }
+    return { ok: true, url: parsed.toString() };
+  } catch {
+    return {
+      ok: false,
+      error: "Please enter a valid meeting URL (e.g., https://meet.google.com/...).",
+    };
+  }
+}

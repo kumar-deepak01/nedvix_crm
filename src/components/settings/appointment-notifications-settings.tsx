@@ -32,7 +32,9 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   ALLOWED_TEMPLATE_VARIABLES,
   APPOINTMENT_NOTIFICATION_TRIGGERS,
-  renderAppointmentTemplate,
+  buildMeetingLinkLabel,
+  buildMeetingLinkSection,
+  renderAppointmentNotificationMessage,
   type AppointmentMessageTemplate,
   type AppointmentNotificationLog,
   type AppointmentNotificationRule,
@@ -57,12 +59,18 @@ const SAMPLE_VARS: Record<string, string> = {
   "meeting.title": "Demo Class — Physics",
   "meeting.type": "Demo Class",
   "meeting.date": "Tue, Dec 15, 2026",
-  "meeting.time": "11:00 AM",
-  "meeting.end_time": "11:45 AM",
+  "meeting.time": "05:30 PM",
+  "meeting.end_time": "06:15 PM",
   "meeting.duration": "45 min",
   "meeting.timezone": "Asia/Kolkata",
   "meeting.mode": "online",
   "meeting.link": "https://meet.google.com/abc-defg-hij",
+  "meeting.link_label": buildMeetingLinkLabel("Demo Class"),
+  "meeting.link_section": buildMeetingLinkSection({
+    eventTypeName: "Demo Class",
+    meetingMode: "online",
+    meetingLink: "https://meet.google.com/abc-defg-hij",
+  }),
   "meeting.location": "Main Branch",
   "meeting.status": "scheduled",
   "meeting.previous_date": "Mon, Dec 14, 2026",
@@ -176,11 +184,25 @@ export function AppointmentNotificationsSettings() {
   };
 
   const previewResult = useMemo(() => {
-    return renderAppointmentTemplate(tplBody, {
-      ...SAMPLE_VARS,
-      "organization.name": account?.name || SAMPLE_VARS["organization.name"],
+    const activeRule = rules.find((r) => r.trigger_type === tplTrigger);
+    const selectedEt = eventTypes.find((et) => et.id === tplEventTypeId);
+    const etName = selectedEt?.name || "Demo Class";
+    return renderAppointmentNotificationMessage({
+      templateBody: tplBody,
+      autoIncludeMeetingLink: activeRule?.auto_include_meeting_link ?? true,
+      variables: {
+        ...SAMPLE_VARS,
+        "meeting.type": etName,
+        "meeting.link_label": buildMeetingLinkLabel(etName),
+        "meeting.link_section": buildMeetingLinkSection({
+          eventTypeName: etName,
+          meetingMode: "online",
+          meetingLink: SAMPLE_VARS["meeting.link"],
+        }),
+        "organization.name": account?.name || SAMPLE_VARS["organization.name"],
+      },
     });
-  }, [tplBody, account?.name]);
+  }, [tplBody, tplTrigger, tplEventTypeId, eventTypes, rules, account?.name]);
 
   const handleSaveTemplate = async () => {
     if (!isAdmin || savingTpl) return;
@@ -580,6 +602,19 @@ export function AppointmentNotificationsSettings() {
                       }
                     />
                     Auto-send default
+                  </label>
+                  <label className="flex items-center gap-1.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={rule?.auto_include_meeting_link ?? true}
+                      disabled={!isAdmin}
+                      onChange={(e) =>
+                        handleUpdateRule(trigger, {
+                          auto_include_meeting_link: e.target.checked,
+                        })
+                      }
+                    />
+                    Auto-include meeting link
                   </label>
                   <Select
                     value={rule?.template_id ?? "__none__"}

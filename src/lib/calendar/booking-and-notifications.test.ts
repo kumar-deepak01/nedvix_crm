@@ -58,9 +58,13 @@ import {
   updateBookingSettings,
 } from "./service";
 import {
+  buildAppointmentTemplateVariables,
+  buildMeetingLinkLabel,
+  buildMeetingLinkSection,
   dispatchAppointmentNotification,
   formatContactAppointmentsForAi,
   isCustomerServiceWindowOpen,
+  renderAppointmentNotificationMessage,
   renderAppointmentTemplate,
   retryAppointmentNotification,
 } from "./notifications";
@@ -525,5 +529,135 @@ describe("C3 WhatsApp appointment notifications & AI context", () => {
     );
     expect(aiText).toContain("Demo Class");
     expect(aiText).toContain("do NOT ask them to book again");
+  });
+
+  it("formats 12h AM/PM times, dynamic meeting link labels, and auto-includes link section safely", () => {
+    expect(buildMeetingLinkLabel("Demo Class")).toBe("Demo Class Link");
+    expect(buildMeetingLinkLabel("Appointment")).toBe("Appointment Link");
+    expect(buildMeetingLinkLabel("Counselling Session")).toBe("Counselling Session Link");
+    expect(buildMeetingLinkLabel("Client Meeting")).toBe("Client Meeting Link");
+
+    const section = buildMeetingLinkSection({
+      eventTypeName: "Demo Class",
+      meetingMode: "online",
+      meetingLink: "https://meet.google.com/abc-defg-hij",
+    });
+    expect(section).toContain("🔗 *Demo Class Link:*");
+    expect(section).toContain("https://meet.google.com/abc-defg-hij");
+
+    // Omitted when offline or link missing
+    expect(
+      buildMeetingLinkSection({
+        eventTypeName: "Demo Class",
+        meetingMode: "offline",
+        meetingLink: "https://meet.google.com/abc-defg-hij",
+      }),
+    ).toBe("");
+    expect(
+      buildMeetingLinkSection({
+        eventTypeName: "Demo Class",
+        meetingMode: "online",
+        meetingLink: "",
+      }),
+    ).toBe("");
+
+    const vars = buildAppointmentTemplateVariables({
+      event: {
+        id: "ev-link-1",
+        account_id: "acc-1",
+        title: "Demo with Anil",
+        description: null,
+        event_type_id: "et-demo",
+        event_type_slug: "demo_class",
+        start_at: "2026-12-15T12:00:00.000Z", // 05:30 PM IST
+        end_at: "2026-12-15T12:45:00.000Z", // 06:15 PM IST
+        all_day: false,
+        timezone: "Asia/Kolkata",
+        status: "scheduled",
+        priority: "normal",
+        blocks_availability: true,
+        assigned_user_id: "agent-1",
+        contact_id: "c-1",
+        deal_id: null,
+        conversation_id: "conv-1",
+        meeting_mode: "online",
+        meeting_link: "https://meet.google.com/abc-defg-hij",
+        location: null,
+        notes: null,
+        cancellation_reason: null,
+        cancelled_at: null,
+        created_by: "agent-1",
+        updated_by: "agent-1",
+        created_at: "2026-12-15T00:00:00Z",
+        updated_at: "2026-12-15T00:00:00Z",
+        event_type: {
+          id: "et-demo",
+          name: "Demo Class",
+          slug: "demo_class",
+          color: "#8b5cf6",
+          icon: "video",
+        },
+        contact: {
+          id: "c-1",
+          name: "Anil",
+          phone: "+919876543210",
+          email: null,
+        },
+      },
+      organizationName: "Nedvix Academy",
+    });
+
+    expect(vars["meeting.time"]).toBe("05:30 PM");
+    expect(vars["meeting.end_time"]).toBe("06:15 PM");
+    expect(vars["meeting.link_label"]).toBe("Demo Class Link");
+    expect(vars["meeting.link_section"]).toContain("🔗 *Demo Class Link:*");
+
+    // Auto-include appends link_section once when template lacks {{meeting.link}} or {{meeting.link_section}}
+    const customWithoutLink = renderAppointmentNotificationMessage({
+      templateBody: "Hi {{contact.first_name}}, your {{meeting.type}} is at {{meeting.time}}.",
+      variables: vars,
+      autoIncludeMeetingLink: true,
+    });
+    expect(customWithoutLink.rendered).toContain("05:30 PM");
+    expect(customWithoutLink.rendered).toContain("🔗 *Demo Class Link:*");
+    expect(customWithoutLink.rendered).toContain("https://meet.google.com/abc-defg-hij");
+
+    // Does NOT duplicate when template already uses {{meeting.link}} or {{meeting.link_section}}
+    const customWithSection = renderAppointmentNotificationMessage({
+      templateBody: "Hi {{contact.first_name}},\n\n{{meeting.link_section}}",
+      variables: vars,
+      autoIncludeMeetingLink: true,
+    });
+    expect(customWithSection.rendered.match(/https:\/\/meet\.google\.com\/abc-defg-hij/g)?.length).toBe(1);
+
+    // Disabled autoIncludeMeetingLink leaves custom template untouched
+    const disabledAuto = renderAppointmentNotificationMessage({
+      templateBody: "Hi {{contact.first_name}}, your {{meeting.type}} is at {{meeting.time}}.",
+      variables: vars,
+      autoIncludeMeetingLink: false,
+    });
+    expect(disabledAuto.rendered).not.toContain("https://meet.google.com/abc-defg-hij");
+  });
+});
+
+describe("069_calendar_meeting_link_and_default_template migration", () => {
+  it("adds auto_include_meeting_link and updates default template seeder safely", () => {
+    const sql = readFileSync(
+      path.join(
+        process.cwd(),
+        "supabase/migrations/069_calendar_meeting_link_and_default_template.sql",
+      ),
+      "utf8",
+    );
+    const rollback = readFileSync(
+      path.join(
+        process.cwd(),
+        "supabase/rollbacks/069_calendar_meeting_link_and_default_template.rollback.sql",
+      ),
+      "utf8",
+    );
+    expect(sql).toContain("auto_include_meeting_link");
+    expect(sql).toContain("{{meeting.link_section}}");
+    expect(rollback).toContain("DROP COLUMN IF EXISTS auto_include_meeting_link");
   });
 });

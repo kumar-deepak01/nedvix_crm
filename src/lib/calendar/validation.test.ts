@@ -110,3 +110,48 @@ describe("calendar timezone & all-day helpers", () => {
     expect(toFullCalendarAllDayEnd("2026-12-20T23:59:59.999Z")).toBe("2026-12-21");
   });
 });
+
+import {
+  format12HourTime,
+  to12HourParts,
+  to24HourString,
+  validateMeetingUrl,
+} from "./validation";
+
+describe("12-hour time helpers & meeting URL validation", () => {
+  it("converts 24-hour strings to 12-hour parts and back cleanly", () => {
+    expect(to12HourParts("00:00")).toEqual({ hour12: "12", minute: "00", period: "AM" });
+    expect(to12HourParts("05:30")).toEqual({ hour12: "05", minute: "30", period: "AM" });
+    expect(to12HourParts("12:00")).toEqual({ hour12: "12", minute: "00", period: "PM" });
+    expect(to12HourParts("17:30")).toEqual({ hour12: "05", minute: "30", period: "PM" });
+    expect(to12HourParts("23:45")).toEqual({ hour12: "11", minute: "45", period: "PM" });
+
+    expect(to24HourString({ hour12: "12", minute: "00", period: "AM" })).toBe("00:00");
+    expect(to24HourString({ hour12: "05", minute: "30", period: "AM" })).toBe("05:30");
+    expect(to24HourString({ hour12: "12", minute: "00", period: "PM" })).toBe("12:00");
+    expect(to24HourString({ hour12: "05", minute: "30", period: "PM" })).toBe("17:30");
+    expect(to24HourString({ hour12: "11", minute: "45", period: "PM" })).toBe("23:45");
+  });
+
+  it("formats 12-hour display strings with AM/PM", () => {
+    expect(format12HourTime("00:05")).toBe("12:05 AM");
+    expect(format12HourTime("12:00")).toBe("12:00 PM");
+    expect(format12HourTime("17:30")).toBe("05:30 PM");
+    expect(format12HourTime("18:15")).toBe("06:15 PM");
+  });
+
+  it("validates HTTPS/HTTP meeting URLs and rejects unsafe schemes", () => {
+    expect(validateMeetingUrl("")).toEqual({ ok: true, url: null });
+    expect(validateMeetingUrl(null)).toEqual({ ok: true, url: null });
+    expect(validateMeetingUrl("https://meet.google.com/abc-defg-hij")).toEqual({
+      ok: true,
+      url: "https://meet.google.com/abc-defg-hij",
+    });
+    expect(validateMeetingUrl("https://zoom.us/j/123456789")).toEqual({
+      ok: true,
+      url: "https://zoom.us/j/123456789",
+    });
+    expect(validateMeetingUrl("javascript:alert(1)").ok).toBe(false);
+    expect(validateMeetingUrl("not a url").ok).toBe(false);
+  });
+});

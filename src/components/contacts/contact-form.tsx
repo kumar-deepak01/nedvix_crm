@@ -92,6 +92,7 @@ export function ContactForm({
   const [members, setMembers] = useState<CalendarAssignedMember[]>([]);
   const [bookingSettings, setBookingSettings] = useState<CalendarBookingSettings | undefined>(undefined);
   const [notifTemplates, setNotifTemplates] = useState<AppointmentMessageTemplate[]>([]);
+  const [autoIncludeMeetingLink, setAutoIncludeMeetingLink] = useState<boolean>(true);
   const [whatsappStatus, setWhatsappStatus] = useState<{
     connected: boolean;
     phone_number_id: string | null;
@@ -133,9 +134,13 @@ export function ContactForm({
             if (notifData?.templates) setNotifTemplates(notifData.templates);
             if (notifData?.whatsapp) setWhatsappStatus(notifData.whatsapp);
             const createdRule = (notifData?.rules ?? []).find(
-              (r: { trigger_type: string; default_send_on_schedule?: boolean }) =>
-                r.trigger_type === 'appointment.created',
+              (r: {
+                trigger_type: string;
+                default_send_on_schedule?: boolean;
+                auto_include_meeting_link?: boolean;
+              }) => r.trigger_type === 'appointment.created',
             );
+            setAutoIncludeMeetingLink(createdRule?.auto_include_meeting_link !== false);
             if (createdRule && createdRule.default_send_on_schedule === false) {
               setScheduleDraft((prev) => ({
                 ...prev,
@@ -504,6 +509,7 @@ export function ContactForm({
               organizationName={account?.name}
               bookingSettings={bookingSettings}
               templates={notifTemplates}
+              autoIncludeMeetingLink={autoIncludeMeetingLink}
               whatsappStatus={whatsappStatus}
             />
           )}

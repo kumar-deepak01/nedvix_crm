@@ -148,7 +148,7 @@ export function ContactAppointmentsPanel({
             <span>
               {ev.all_day
                 ? format(new Date(ev.start_at), "PP")
-                : `${format(new Date(ev.start_at), "PP p")} - ${format(new Date(ev.end_at), "p")}`}
+                : `${format(new Date(ev.start_at), "PP hh:mm a")} - ${format(new Date(ev.end_at), "hh:mm a")}`}
             </span>
           </div>
         </div>

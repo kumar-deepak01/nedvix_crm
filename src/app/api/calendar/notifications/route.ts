@@ -175,6 +175,7 @@ export async function PATCH(request: Request) {
         template_id?: string | null;
         fallback_meta_template_name?: string | null;
         fallback_meta_template_language?: string | null;
+        auto_include_meeting_link?: boolean;
       }
     | null;
 
@@ -241,6 +242,9 @@ export async function PATCH(request: Request) {
       }
       if (body.fallback_meta_template_language !== undefined) {
         patch.fallback_meta_template_language = body.fallback_meta_template_language?.trim() || "en_US";
+      }
+      if (body.auto_include_meeting_link !== undefined) {
+        patch.auto_include_meeting_link = Boolean(body.auto_include_meeting_link);
       }
 
       const { data, error } = await ctx.supabase

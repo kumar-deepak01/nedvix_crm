@@ -38,6 +38,7 @@ import {
   type CalendarMeetingMode,
 } from "@/lib/calendar/types";
 import { toAllDayStorageRange } from "@/lib/calendar/validation";
+import { Time12HourPicker } from "./time-12h-picker";
 
 interface EventFormDialogProps {
   open: boolean;
@@ -414,7 +415,7 @@ export function EventFormDialog({
               )}
             </div>
 
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
                 <Label htmlFor="cal-start-date">Start Date</Label>
                 <Input
@@ -428,15 +429,14 @@ export function EventFormDialog({
               </div>
               {!allDay && (
                 <div>
-                  <Label htmlFor="cal-start-time">Start Time</Label>
-                  <Input
-                    id="cal-start-time"
-                    type="time"
-                    value={startTime}
-                    onChange={(e) => setStartTime(e.target.value)}
-                    required
-                    className="mt-1"
-                  />
+                  <Label>Start Time</Label>
+                  <div className="mt-1">
+                    <Time12HourPicker
+                      value={startTime}
+                      onChange={setStartTime}
+                      idPrefix="cal-start"
+                    />
+                  </div>
                 </div>
               )}
               <div>
@@ -452,15 +452,14 @@ export function EventFormDialog({
               </div>
               {!allDay && (
                 <div>
-                  <Label htmlFor="cal-end-time">End Time</Label>
-                  <Input
-                    id="cal-end-time"
-                    type="time"
-                    value={endTime}
-                    onChange={(e) => setEndTime(e.target.value)}
-                    required
-                    className="mt-1"
-                  />
+                  <Label>End Time</Label>
+                  <div className="mt-1">
+                    <Time12HourPicker
+                      value={endTime}
+                      onChange={setEndTime}
+                      idPrefix="cal-end"
+                    />
+                  </div>
                 </div>
               )}
             </div>

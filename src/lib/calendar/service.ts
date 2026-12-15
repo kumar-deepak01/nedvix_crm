@@ -35,6 +35,7 @@ import {
   rangesOverlap,
   slugifyEventType,
   validateEventDateRange,
+  validateMeetingUrl,
 } from "./validation";
 import { NextResponse } from "next/server";
 
@@ -938,6 +939,11 @@ export async function createEventWithPolicy(
     throw new CalendarValidationError("Invalid IANA timezone.");
   }
 
+  const urlCheck = validateMeetingUrl(input.meeting_link);
+  if (!urlCheck.ok) {
+    throw new CalendarValidationError(urlCheck.error);
+  }
+
   const allDay = Boolean(input.all_day);
   const eventType = await resolveAndValidateEventType(
     ctx,
@@ -1015,7 +1021,7 @@ export async function createEventWithPolicy(
       deal_id: input.deal_id ?? null,
       conversation_id: input.conversation_id ?? null,
       meeting_mode: meetingMode,
-      meeting_link: input.meeting_link?.trim() || null,
+      meeting_link: urlCheck.url,
       location: input.location?.trim() || null,
       notes: input.notes?.trim() || null,
       created_by: ctx.userId,
@@ -1126,7 +1132,13 @@ export async function updateEvent(
     }
     patch.meeting_mode = input.meeting_mode;
   }
-  if (input.meeting_link !== undefined) patch.meeting_link = input.meeting_link?.trim() || null;
+  if (input.meeting_link !== undefined) {
+    const urlCheck = validateMeetingUrl(input.meeting_link);
+    if (!urlCheck.ok) {
+      throw new CalendarValidationError(urlCheck.error);
+    }
+    patch.meeting_link = urlCheck.url;
+  }
   if (input.location !== undefined) patch.location = input.location?.trim() || null;
   if (input.notes !== undefined) patch.notes = input.notes?.trim() || null;
 
