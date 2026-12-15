@@ -8,12 +8,8 @@ import { cn } from "@/lib/utils";
 import { useTranslations } from "next-intl";
 
 /**
- * Light/dark mode toggle — a single icon button that flips the app
- * between the two modes. Sun shows in light mode (click → go dark),
- * moon shows in dark mode (click → go light); the label always names
- * the destination so screen-reader users hear what the click does.
- *
- * 40×40 hit target to match the header's other touch controls.
+ * Light/dark mode toggle — a single icon button that flips the dashboard
+ * between Light Mode and Dark Mode while preserving NEDVIXCRM's orange accent.
  */
 export function ModeToggle({ className }: { className?: string }) {
   const t = useTranslations("ModeToggle");
@@ -21,7 +17,7 @@ export function ModeToggle({ className }: { className?: string }) {
   const { mode, toggleMode } = useTheme();
   const goingTo = mode === "dark" ? "light" : "dark";
   const switchLabel = t("switchMode", { mode: tAppearance(`modes.${goingTo}`) });
-  
+
   return (
     <button
       type="button"

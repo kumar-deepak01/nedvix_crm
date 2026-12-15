@@ -94,9 +94,20 @@ function isHostAllowed(
   return allowList.includes(hostname.toLowerCase());
 }
 
+function isPlaceholderUrl(raw: string): boolean {
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === "example.com" || host.endsWith(".example.com");
+  } catch {
+    return false;
+  }
+}
+
 function getBaseUrl(request: Request): string {
   const explicit = process.env.NEXT_PUBLIC_SITE_URL?.trim();
-  if (explicit) return explicit.replace(/\/+$/, "");
+  if (explicit && !isPlaceholderUrl(explicit)) {
+    return explicit.replace(/\/+$/, "");
+  }
 
   const allowList = parseAllowedHosts();
   const forwardedHost = request.headers
@@ -134,7 +145,7 @@ function getBaseUrl(request: Request): string {
       "[POST /api/account/invitations] could not derive base URL from request; falling back to marketing domain",
     );
   }
-  return "https://wacrm.tech";
+  return "https://nedvixcrm.nedvixventures.online";
 }
 
 const MAX_LABEL_LEN = 80;

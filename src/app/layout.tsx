@@ -12,7 +12,6 @@ import {
   MODE_STORAGE_KEY,
   MODES,
   STORAGE_KEY,
-  THEME_IDS,
 } from "@/lib/themes";
 
 const inter = Inter({
@@ -22,23 +21,59 @@ const inter = Inter({
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("Metadata");
+  const description = t("description");
   return {
     ...metadata,
-    description: t("description"),
+    description,
+    openGraph: {
+      ...metadata.openGraph,
+      description,
+    },
+    twitter: {
+      ...metadata.twitter,
+      description,
+    },
   };
 }
 
+const SITE_URL = "https://nedvixcrm.nedvixventures.online";
+const OG_IMAGE_URL = `${SITE_URL}/nedvix.jpeg`;
+
 const metadata: Metadata = {
+  metadataBase: new URL(SITE_URL),
+  applicationName: "NEDVIXCRM",
   title: {
-    default: "wacrm",
-    template: "%s — wacrm",
+    default: "NEDVIXCRM",
+    template: "%s — NEDVIXCRM",
+  },
+  openGraph: {
+    type: "website",
+    siteName: "NEDVIXCRM",
+    title: "NEDVIXCRM",
+    description: "Smart CRM & Business Automation Platform",
+    url: SITE_URL,
+    images: [
+      {
+        url: OG_IMAGE_URL,
+        width: 1024,
+        height: 1024,
+        alt: "NEDVIXCRM",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "NEDVIXCRM",
+    description: "Smart CRM & Business Automation Platform",
+    images: [OG_IMAGE_URL],
   },
   robots: {
     index: false,
     follow: false,
   },
   icons: {
-    icon: [{ url: "/icon" }],
+    icon: [{ url: "/icon" }, { url: "/nedvix.jpeg" }],
+    apple: [{ url: "/nedvix.jpeg" }],
   },
   formatDetection: {
     email: false,
@@ -48,8 +83,8 @@ const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: "#020617",
-  colorScheme: "dark light",
+  themeColor: "#F59E0B",
+  colorScheme: "light dark",
 };
 
 // Inline boot script — runs before React hydrates so the user's
@@ -65,20 +100,15 @@ export const viewport: Viewport = {
 const THEME_BOOT_SCRIPT = `
 (function(){
   var d = document.documentElement;
+  d.dataset.theme = ${JSON.stringify(DEFAULT_THEME)};
   try {
-    var THEME_KEY = ${JSON.stringify(STORAGE_KEY)};
-    var THEME_DEFAULT = ${JSON.stringify(DEFAULT_THEME)};
-    var THEMES = ${JSON.stringify(THEME_IDS)};
-    var savedTheme = localStorage.getItem(THEME_KEY);
-    d.dataset.theme = THEMES.indexOf(savedTheme) !== -1 ? savedTheme : THEME_DEFAULT;
-
+    localStorage.setItem(${JSON.stringify(STORAGE_KEY)}, ${JSON.stringify(DEFAULT_THEME)});
     var MODE_KEY = ${JSON.stringify(MODE_STORAGE_KEY)};
     var MODE_DEFAULT = ${JSON.stringify(DEFAULT_MODE)};
     var MODES = ${JSON.stringify(MODES)};
     var savedMode = localStorage.getItem(MODE_KEY);
     d.dataset.mode = MODES.indexOf(savedMode) !== -1 ? savedMode : MODE_DEFAULT;
   } catch (_e) {
-    d.dataset.theme = ${JSON.stringify(DEFAULT_THEME)};
     d.dataset.mode = ${JSON.stringify(DEFAULT_MODE)};
   }
 })();

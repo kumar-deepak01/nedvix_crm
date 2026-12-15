@@ -27,17 +27,56 @@
 
 import type { Metadata } from 'next';
 import type { ReactNode } from 'react';
+import { BrandLogo } from '@/components/brand-logo';
+
+const INVITE_TITLE = "NEDVIXCRM — Smart CRM & Business Automation";
+const INVITE_DESCRIPTION =
+  "Manage customers, automate WhatsApp conversations, track leads and grow your business with NEDVIXCRM.";
+const INVITE_IMAGE = "https://nedvixcrm.nedvixventures.online/nedvix.jpeg";
 
 export const metadata: Metadata = {
+  title: INVITE_TITLE,
+  description: INVITE_DESCRIPTION,
   referrer: 'no-referrer',
   // Belt-and-braces against an invite URL ending up in search
   // results if a join page is ever crawled.
   robots: { index: false, follow: false },
+  openGraph: {
+    type: "website",
+    siteName: "NEDVIXCRM",
+    title: INVITE_TITLE,
+    description: INVITE_DESCRIPTION,
+    url: "https://nedvixcrm.nedvixventures.online",
+    images: [
+      {
+        url: INVITE_IMAGE,
+        width: 1024,
+        height: 1024,
+        alt: "NEDVIXCRM",
+      },
+    ],
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: INVITE_TITLE,
+    description: INVITE_DESCRIPTION,
+    images: [INVITE_IMAGE],
+  },
 };
 
 export default function JoinLayout({ children }: { children: ReactNode }) {
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background px-4">
+    <div
+      data-mode="light"
+      data-theme="amber"
+      className="flex min-h-screen flex-col items-center justify-center bg-background px-4 py-8 text-foreground"
+    >
+      <div className="mb-6 flex items-center gap-2.5">
+        <BrandLogo size="sm" className="rounded-lg" />
+        <span className="text-lg font-bold tracking-tight text-foreground">
+          NEDVIX<span className="text-primary">CRM</span>
+        </span>
+      </div>
       {children}
     </div>
   );

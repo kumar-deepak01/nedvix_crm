@@ -21,25 +21,17 @@ export function BrandLogo({ size = "sm", className }: BrandLogoProps) {
   return (
     <div
       className={cn(
-        "relative shrink-0 overflow-hidden border border-border/60 bg-white dark:bg-[#111111]",
+        "relative shrink-0 overflow-hidden border border-border/60 bg-white",
         box,
         className,
       )}
     >
       <Image
         src="/nedvix.jpeg"
-        alt="Nedvix Ventures"
+        alt="NEDVIXCRM"
         width={px}
         height={px}
-        className="h-full w-full object-cover dark:hidden"
-        priority
-      />
-      <Image
-        src="/nedvixdark.jpeg"
-        alt="Nedvix Ventures"
-        width={px}
-        height={px}
-        className="hidden h-full w-full object-cover dark:block"
+        className="h-full w-full object-cover"
         priority
       />
     </div>
