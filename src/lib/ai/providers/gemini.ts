@@ -1,5 +1,6 @@
 import { GoogleGenAI } from '@google/genai'
 import { AiError, type ChatMessage, type ProviderResult } from '../types'
+import type { InMemoryAudio } from '../audio'
 import {
   GEMINI_CURATED_MODELS,
   MAX_OUTPUT_TOKENS,
@@ -17,9 +18,16 @@ const t = getT('LibErrors')
 
 export { GEMINI_CURATED_MODELS, type GeminiModelOption }
 
+type InteractionPart =
+  | { type: 'text'; text: string }
+  | { type: 'audio'; data: string; mime_type: string }
+
 type InteractionTurn =
-  | { type: 'user_input'; content: { type: 'text'; text: string }[] }
+  | { type: 'user_input'; content: InteractionPart[] }
   | { type: 'model_output'; content: { type: 'text'; text: string }[] }
+
+const VOICE_MESSAGE_INSTRUCTION =
+  'The customer sent this WhatsApp voice message. Listen carefully (it may be in Hindi, English, Hinglish, or another language) and reply naturally in text in the same language following all instructions. If the audio is unclear, noisy, or inaudible, politely ask the customer to repeat or clarify in text instead of guessing.'
 
 function normalizeGeminiModelId(model: string): string {
   return model.trim().replace(/^models\//, '')
@@ -32,11 +40,32 @@ function normalizeGeminiModelId(model: string): string {
  */
 function toInteractionInput(
   messages: ChatMessage[],
+  inboundAudio?: InMemoryAudio,
 ): string | InteractionTurn[] {
   const merged = mergeConsecutive(messages)
   while (merged.length > 0 && merged[0].role === 'assistant') {
     merged.shift()
   }
+
+  if (inboundAudio) {
+    const turns: InteractionTurn[] = merged.map((m) => ({
+      type: m.role === 'assistant' ? 'model_output' : 'user_input',
+      content: [{ type: 'text', text: m.content }],
+    }))
+    turns.push({
+      type: 'user_input',
+      content: [
+        { type: 'text', text: VOICE_MESSAGE_INSTRUCTION },
+        {
+          type: 'audio',
+          data: inboundAudio.base64,
+          mime_type: inboundAudio.mimeType,
+        },
+      ],
+    })
+    return turns
+  }
+
   if (merged.length === 0) {
     return '(The customer has not sent a message yet.)'
   }
@@ -134,7 +163,7 @@ function toGeminiAiError(err: unknown): AiError {
  * using the account's own API key.
  */
 export async function generateGemini(args: ProviderArgs): Promise<ProviderResult> {
-  const { apiKey, model, systemPrompt, messages, timeoutMs } = args
+  const { apiKey, model, systemPrompt, messages, timeoutMs, inboundAudio } = args
   const modelId = normalizeGeminiModelId(model)
 
   const ai = new GoogleGenAI({
@@ -147,7 +176,7 @@ export async function generateGemini(args: ProviderArgs): Promise<ProviderResult
     interaction = await ai.interactions.create({
       model: modelId,
       system_instruction: systemPrompt,
-      input: toInteractionInput(messages),
+      input: toInteractionInput(messages, inboundAudio),
       generation_config: {
         max_output_tokens: MAX_OUTPUT_TOKENS,
       },

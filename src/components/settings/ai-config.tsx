@@ -82,7 +82,7 @@ export function AiConfig() {
   const [systemPrompt, setSystemPrompt] = useState('');
   const [isActive, setIsActive] = useState(false);
   const [autoReplyEnabled, setAutoReplyEnabled] = useState(false);
-  const [maxPerConversation, setMaxPerConversation] = useState(3);
+  const [maxPerConversation, setMaxPerConversation] = useState<string>('3');
   // Empty string = leave unassigned (shared queue).
   const [handoffAgentId, setHandoffAgentId] = useState('');
   const [members, setMembers] = useState<AccountMember[]>([]);
@@ -154,7 +154,7 @@ export function AiConfig() {
         setSystemPrompt(data.system_prompt ?? '');
         setIsActive(data.is_active);
         setAutoReplyEnabled(data.auto_reply_enabled);
-        setMaxPerConversation(data.auto_reply_max_per_conversation ?? 3);
+        setMaxPerConversation(String(data.auto_reply_max_per_conversation ?? 3));
         setHandoffAgentId(data.handoff_agent_id ?? '');
         setHasStoredKey(Boolean(data.has_key));
         setApiKey(data.has_key ? MASKED_KEY : '');
@@ -228,7 +228,7 @@ export function AiConfig() {
     system_prompt: systemPrompt.trim() || null,
     is_active: isActive,
     auto_reply_enabled: autoReplyEnabled,
-    auto_reply_max_per_conversation: maxPerConversation,
+    auto_reply_max_per_conversation: Number(maxPerConversation),
     handoff_agent_id: handoffAgentId || null,
   });
 
@@ -262,6 +262,12 @@ export function AiConfig() {
     }
     if (provider === 'openai_compatible' && !baseUrl.trim()) {
       toast.error(t('missingBaseUrl'));
+      return;
+    }
+    const parsedMax =
+      maxPerConversation.trim() === '' ? Number.NaN : Number(maxPerConversation);
+    if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 50) {
+      toast.error('Max auto-replies per conversation must be a whole number between 1 and 50.');
       return;
     }
     if (!configured && !keyEdited) {
@@ -621,13 +627,10 @@ export function AiConfig() {
                 id="ai-max"
                 type="number"
                 min={1}
-                max={20}
+                max={50}
+                step={1}
                 value={maxPerConversation}
-                onChange={(e) =>
-                  setMaxPerConversation(
-                    Math.min(20, Math.max(1, Number(e.target.value) || 1)),
-                  )
-                }
+                onChange={(e) => setMaxPerConversation(e.target.value)}
                 disabled={disabled || !autoReplyEnabled}
                 className="w-20"
               />

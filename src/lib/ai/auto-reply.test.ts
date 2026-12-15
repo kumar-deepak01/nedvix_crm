@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   loadAccountMetaCredentials: vi.fn(),
   sendTypingIndicator: vi.fn(),
   requireWorkspaceWhatsAppToken: vi.fn(),
+  fetchInboundAudioInMemory: vi.fn(),
   state: {
     conv: null as Record<string, unknown> | null,
     autoResponders: [] as { id: string }[],
@@ -37,6 +38,13 @@ vi.mock('@/lib/whatsapp/require-token', () => ({
   WHATSAPP_SEND_NOT_CONFIGURED: 'WHATSAPP_SEND_NOT_CONFIGURED',
   requireWorkspaceWhatsAppToken: h.requireWorkspaceWhatsAppToken,
 }))
+vi.mock('./audio', async () => {
+  const actual = await vi.importActual<typeof import('./audio')>('./audio')
+  return {
+    ...actual,
+    fetchInboundAudioInMemory: h.fetchInboundAudioInMemory,
+  }
+})
 vi.mock('./admin-client', () => ({
   supabaseAdmin: () => ({
     from: (table: string) => {
@@ -411,5 +419,83 @@ describe('dispatchInboundToAiReply — request-scoped context reuse', () => {
     await dispatchInboundToAiReply(ARGS)
     expect(generateCalled).toBe(true)
     expect(h.engineSendText).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('dispatchInboundToAiReply — voice message understanding', () => {
+  it('processes voice messages on Gemini even when prior text history is empty', async () => {
+    h.loadAiConfig.mockResolvedValue(aiConfig({ provider: 'gemini', model: 'gemini-3.5-flash-lite' }))
+    h.buildConversationContext.mockResolvedValue([])
+    h.fetchInboundAudioInMemory.mockResolvedValue({ base64: 'b2dn', mimeType: 'audio/ogg' })
+
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      inboundAudio: { mediaId: 'aud-1', mimeType: 'audio/ogg; codecs=opus', mediaUrl: 'https://cdn.test/a.ogg' },
+    })
+
+    expect(h.fetchInboundAudioInMemory).toHaveBeenCalledTimes(1)
+    expect(h.generateReply).toHaveBeenCalledWith(
+      expect.objectContaining({
+        inboundAudio: { base64: 'b2dn', mimeType: 'audio/ogg' },
+      }),
+    )
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips voice messages safely when provider is not Gemini without switching providers', async () => {
+    h.loadAiConfig.mockResolvedValue(aiConfig({ provider: 'openai', model: 'gpt-5.4-mini' }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      inboundAudio: { mediaId: 'aud-2', mimeType: 'audio/ogg', mediaUrl: null },
+    })
+
+    expect(h.fetchInboundAudioInMemory).not.toHaveBeenCalled()
+    expect(h.generateReply).not.toHaveBeenCalled()
+    expect(h.engineSendText).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('skips unsupported audio MIME types safely', async () => {
+    h.loadAiConfig.mockResolvedValue(aiConfig({ provider: 'gemini', model: 'gemini-3.5-flash-lite' }))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+    await dispatchInboundToAiReply({
+      ...ARGS,
+      inboundAudio: { mediaId: 'aud-3', mimeType: 'audio/amr', mediaUrl: null },
+    })
+
+    expect(h.fetchInboundAudioInMemory).not.toHaveBeenCalled()
+    expect(h.generateReply).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+
+  it('continues replying beyond 20 when configured to 50 and stops at 50', async () => {
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyMaxPerConversation: 50 }))
+    h.state.conv = {
+      assigned_agent_id: null,
+      ai_autoreply_disabled: false,
+      ai_reply_count: 25,
+    }
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.engineSendText).toHaveBeenCalledTimes(1)
+    expect(h.state.rpcCalls).toEqual([
+      {
+        name: 'claim_ai_reply_slot',
+        args: { conversation_id: 'conv-1', max_replies: 50 },
+      },
+    ])
+
+    vi.clearAllMocks()
+    h.loadAiConfig.mockResolvedValue(aiConfig({ autoReplyMaxPerConversation: 50 }))
+    h.state.conv = {
+      assigned_agent_id: null,
+      ai_autoreply_disabled: false,
+      ai_reply_count: 50,
+    }
+    await dispatchInboundToAiReply(ARGS)
+    expect(h.generateReply).not.toHaveBeenCalled()
+    expect(h.engineSendText).not.toHaveBeenCalled()
   })
 })

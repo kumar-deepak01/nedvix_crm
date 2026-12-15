@@ -1218,10 +1218,15 @@ async function processMessage(
     }
   }
 
-  // AI auto-reply. Runs only for plain-text inbound the deterministic
-  // flow runner did NOT consume (flows win over the LLM), and only when
-  // the account has enabled it. Awaited inside `after()`.
-  if (!contentConsumed && !interactiveReplyId && inboundText.trim()) {
+  // AI auto-reply. Runs for plain-text or voice/audio inbound that the
+  // deterministic flow runner did NOT consume (flows win over the LLM),
+  // and only when the account has enabled it. Awaited inside `after()`.
+  const isVoiceOrAudio = message.type === 'audio' && Boolean(message.audio?.id)
+  if (
+    !contentConsumed &&
+    !interactiveReplyId &&
+    (inboundText.trim() || isVoiceOrAudio)
+  ) {
     await dispatchInboundToAiReply({
       accountId,
       conversationId: conversation.id,
@@ -1238,6 +1243,15 @@ async function processMessage(
         phone: contactRecord.phone ?? null,
         wa_user_id: contactRecord.wa_user_id ?? null,
       },
+      ...(isVoiceOrAudio
+        ? {
+            inboundAudio: {
+              mediaId: message.audio!.id,
+              mimeType: message.audio!.mime_type || mediaType || 'audio/ogg',
+              mediaUrl,
+            },
+          }
+        : {}),
       perf,
     })
   }

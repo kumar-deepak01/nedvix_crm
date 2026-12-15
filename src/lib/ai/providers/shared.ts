@@ -1,4 +1,5 @@
 import { AiError, type AiUsage, type ChatMessage } from '../types'
+import type { InMemoryAudio } from '../audio'
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('LibErrors')
@@ -15,6 +16,8 @@ export interface ProviderArgs {
   timeoutMs: number
   /** Custom OpenAI-compatible base URL; omitted for native providers. */
   baseUrl?: string | null
+  /** Optional transient voice/audio payload for providers that support it. */
+  inboundAudio?: InMemoryAudio
 }
 
 /**

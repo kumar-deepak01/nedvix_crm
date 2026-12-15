@@ -104,9 +104,23 @@ export async function POST(request: Request) {
     const isActive = body.is_active === true
     const autoReplyEnabled = body.auto_reply_enabled === true
 
-    let maxPer = Number(body.auto_reply_max_per_conversation)
-    if (!Number.isFinite(maxPer)) maxPer = 3
-    maxPer = Math.min(20, Math.max(1, Math.floor(maxPer)))
+    let maxPer = 3
+    if (
+      body.auto_reply_max_per_conversation !== undefined &&
+      body.auto_reply_max_per_conversation !== null
+    ) {
+      const parsedMax =
+        typeof body.auto_reply_max_per_conversation === 'number'
+          ? body.auto_reply_max_per_conversation
+          : typeof body.auto_reply_max_per_conversation === 'string' &&
+              body.auto_reply_max_per_conversation.trim() !== ''
+            ? Number(body.auto_reply_max_per_conversation)
+            : Number.NaN
+      if (!Number.isInteger(parsedMax) || parsedMax < 1 || parsedMax > 50) {
+        return bad('Max auto-replies per conversation must be a whole number between 1 and 50.')
+      }
+      maxPer = parsedMax
+    }
 
     // Handoff routing target for auto-reply. A non-empty string must be a
     // member of this account (else the conversation would be assigned to a

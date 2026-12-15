@@ -135,3 +135,51 @@ describe('POST /api/ai/config stored key reuse', () => {
     expect(h.updates[0]).toMatchObject({ base_url: 'https://1.1.1.1/v1', api_key: 'enc:new-key' })
   })
 })
+
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+
+describe('POST /api/ai/config — auto_reply_max_per_conversation (1..50)', () => {
+  it.each([20, 30, 50])('saves valid limit %i without clamping', async (limit) => {
+    const res = await post({
+      provider: 'openai_compatible',
+      model: 'm',
+      base_url: 'https://8.8.8.8/v1',
+      auto_reply_max_per_conversation: limit,
+    })
+    expect(res.status).toBe(200)
+    expect(h.updates).toHaveLength(1)
+    expect(h.updates[0].auto_reply_max_per_conversation).toBe(limit)
+  })
+
+  it.each([51, 100, 0, -5, 12.5, 'abc', ''])(
+    'rejects invalid limit %s with 400 instead of silently clamping',
+    async (badLimit) => {
+      const res = await post({
+        provider: 'openai_compatible',
+        model: 'm',
+        base_url: 'https://8.8.8.8/v1',
+        auto_reply_max_per_conversation: badLimit,
+      })
+      expect(res.status).toBe(400)
+      expect(h.updates).toHaveLength(0)
+    },
+  )
+})
+
+describe('071_ai_max_reply_limit_50 migration', () => {
+  it('widens CHECK constraint to 1..50 and fails loudly on unsafe rollback', () => {
+    const sql = readFileSync(
+      path.join(process.cwd(), 'supabase/migrations/071_ai_max_reply_limit_50.sql'),
+      'utf8',
+    )
+    const rollback = readFileSync(
+      path.join(process.cwd(), 'supabase/rollbacks/071_ai_max_reply_limit_50.rollback.sql'),
+      'utf8',
+    )
+    expect(sql).toContain('BETWEEN 1 AND 50')
+    expect(rollback).toContain('auto_reply_max_per_conversation > 20')
+    expect(rollback).toContain('RAISE EXCEPTION')
+    expect(rollback).toContain('BETWEEN 1 AND 20')
+  })
+})

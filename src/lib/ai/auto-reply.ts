@@ -20,6 +20,12 @@ import type { PerfTracker } from '@/lib/whatsapp/perf'
 import type { AiConfig } from './types'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
 import { formatContactAppointmentsForAi } from '@/lib/calendar/notifications'
+import {
+  fetchInboundAudioInMemory,
+  normalizeAudioMimeType,
+  supportsAudioUnderstanding,
+  type InboundAudioPayload,
+} from './audio'
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -39,6 +45,7 @@ interface DispatchArgs {
   hasActiveAutoResponders?: boolean
   preloadedWaCreds?: { phoneNumberId: string; accessToken: string } | null
   preloadedContact?: { id: string; phone: string | null; wa_user_id: string | null }
+  inboundAudio?: InboundAudioPayload
   perf?: PerfTracker
 }
 
@@ -74,6 +81,7 @@ export async function dispatchInboundToAiReply(
     hasActiveAutoResponders,
     preloadedWaCreds,
     preloadedContact,
+    inboundAudio,
     perf,
   } = args
 
@@ -159,7 +167,22 @@ export async function dispatchInboundToAiReply(
       return
     }
 
-    if (messages.length === 0) return
+    if (!inboundAudio && messages.length === 0) return
+
+    if (inboundAudio) {
+      if (!supportsAudioUnderstanding(config.provider)) {
+        console.warn(
+          `[ai auto-reply] skipped audio: provider ${config.provider} does not support audio understanding`,
+        )
+        return
+      }
+      if (!normalizeAudioMimeType(inboundAudio.mimeType)) {
+        console.warn(
+          `[ai auto-reply] skipped unsupported audio format: ${inboundAudio.mimeType}`,
+        )
+        return
+      }
+    }
 
     // Account-wide throttle on the shared BYO key. The per-conversation
     // cap bounds one thread; this bounds a burst across many threads (a
@@ -190,12 +213,15 @@ export async function dispatchInboundToAiReply(
         )
       : Promise.resolve()
 
+    const latestText = latestUserMessage(messages)
     const knowledgePromise = (
-      perf
-        ? perf.measure('ai.knowledge', () =>
-            retrieveKnowledge(db, accountId, config, latestUserMessage(messages)),
-          )
-        : retrieveKnowledge(db, accountId, config, latestUserMessage(messages))
+      latestText.trim()
+        ? perf
+          ? perf.measure('ai.knowledge', () =>
+              retrieveKnowledge(db, accountId, config, latestText),
+            )
+          : retrieveKnowledge(db, accountId, config, latestText)
+        : Promise.resolve([] as string[])
     ).catch((err) => {
       console.warn('[ai auto-reply] knowledge retrieval failed (continuing):', err)
       return [] as string[]
@@ -209,10 +235,34 @@ export async function dispatchInboundToAiReply(
         : formatContactAppointmentsForAi(db, accountId, contactId)
     ).catch(() => null)
 
-    const [knowledge, appointmentContext] = await Promise.all([
+    const audioPromise = inboundAudio
+      ? (perf
+          ? perf.measure('ai.audio_fetch', () =>
+              fetchInboundAudioInMemory({
+                mediaId: inboundAudio.mediaId,
+                mimeType: inboundAudio.mimeType,
+                mediaUrl: inboundAudio.mediaUrl,
+                accessToken: waCreds.accessToken,
+              }),
+            )
+          : fetchInboundAudioInMemory({
+              mediaId: inboundAudio.mediaId,
+              mimeType: inboundAudio.mimeType,
+              mediaUrl: inboundAudio.mediaUrl,
+              accessToken: waCreds.accessToken,
+            }))
+      : Promise.resolve(undefined)
+
+    const [knowledge, appointmentContext, inMemoryAudio] = await Promise.all([
       knowledgePromise,
       appointmentPromise,
+      audioPromise,
     ])
+
+    if (inboundAudio && !inMemoryAudio) {
+      console.warn('[ai auto-reply] skipped audio: failed to load audio into memory')
+      return
+    }
 
     const combinedKnowledge = appointmentContext
       ? [...(knowledge ?? []), appointmentContext]
@@ -230,12 +280,14 @@ export async function dispatchInboundToAiReply(
             config,
             systemPrompt,
             messages,
+            ...(inMemoryAudio ? { inboundAudio: inMemoryAudio } : {}),
           }),
         )
       : generateReply({
           config,
           systemPrompt,
           messages,
+          ...(inMemoryAudio ? { inboundAudio: inMemoryAudio } : {}),
         }))
 
     // Record token spend on the account's BYO key. Fire-and-forget so it
