@@ -116,7 +116,13 @@ export function parseSupabaseError(
   return errorCode === 'otp_expired' ? 'link_expired' : 'link_invalid';
 }
 
-export function loginFailurePath(reason: CallbackFailure): string {
+export function loginFailurePath(
+  reason: CallbackFailure,
+  nextPath?: string,
+): string {
+  if (nextPath && nextPath.startsWith('/reset-password') && nextPath.includes('source=super-admin')) {
+    return `/reset-password?source=super-admin&error=${reason}`;
+  }
   return `${LOGIN_PATH}?error=${reason}`;
 }
 

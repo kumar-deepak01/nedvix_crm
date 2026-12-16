@@ -1,7 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { createClient } from "@/lib/supabase/client";
 import { Button } from "@/components/ui/button";
@@ -18,7 +19,21 @@ import { CheckCircle, ArrowLeft } from "lucide-react";
 import { BrandLogo } from "@/components/brand-logo";
 
 export default function ForgotPasswordPage() {
+  return (
+    <Suspense fallback={null}>
+      <ForgotPasswordForm />
+    </Suspense>
+  );
+}
+
+function ForgotPasswordForm() {
   const t = useTranslations("ForgotPasswordPage");
+  const searchParams = useSearchParams();
+  const isSuperAdmin = searchParams.get("source") === "super-admin";
+  const loginPath = isSuperAdmin ? "/super-admin/login" : "/login";
+  const resetTarget = isSuperAdmin
+    ? "/reset-password?source=super-admin"
+    : "/reset-password";
   const [email, setEmail] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -35,8 +50,8 @@ export default function ForgotPasswordPage() {
     // #592). Supabase must allow this origin under Authentication →
     // URL Configuration → Redirect URLs, or it silently falls back to
     // its Site URL; see docs/auth-emails.md.
-    const { error } = await supabase.auth.resetPasswordForEmail(email, {
-      redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent("/reset-password")}`,
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(resetTarget)}`,
     });
 
     if (error) {
@@ -70,12 +85,12 @@ export default function ForgotPasswordPage() {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            <Link href="/login">
+            <Link href={loginPath}>
               <Button
                 variant="outline"
                 className="w-full border-border text-muted-foreground hover:bg-muted hover:text-foreground"
               >
-                {t("backToSignIn")}
+                {isSuperAdmin ? "Back to Super Admin Login" : t("backToSignIn")}
               </Button>
             </Link>
           </CardContent>
@@ -127,11 +142,11 @@ export default function ForgotPasswordPage() {
           </form>
 
           <Link
-            href="/login"
+            href={loginPath}
             className="mt-6 flex items-center justify-center gap-2 text-sm text-muted-foreground hover:text-foreground"
           >
             <ArrowLeft className="h-4 w-4" />
-            {t("backToSignIn")}
+            {isSuperAdmin ? "Back to Super Admin Login" : t("backToSignIn")}
           </Link>
         </CardContent>
       </Card>

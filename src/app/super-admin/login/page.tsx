@@ -1,8 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import Link from "next/link";
-import { Eye, EyeOff, KeyRound, Lock, ShieldCheck } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { CheckCircle2, Eye, EyeOff, KeyRound, Lock, ShieldCheck } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { BrandLogo } from "@/components/brand-logo";
 import { Button } from "@/components/ui/button";
@@ -17,6 +18,16 @@ import {
 } from "@/components/ui/card";
 
 export default function SuperAdminLoginPage() {
+  return (
+    <Suspense fallback={null}>
+      <SuperAdminLoginForm />
+    </Suspense>
+  );
+}
+
+function SuperAdminLoginForm() {
+  const searchParams = useSearchParams();
+  const resetSuccess = searchParams.get("reset") === "success";
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
@@ -206,6 +217,12 @@ export default function SuperAdminLoginPage() {
         <CardContent>
           {step === "credentials" ? (
             <form onSubmit={handleLogin} className="flex flex-col gap-4">
+              {resetSuccess && !error && (
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-700">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>Password updated. Sign in with your new password and authenticator code.</span>
+                </div>
+              )}
               {error && (
                 <div className="rounded-lg border border-red-500/30 bg-red-50 px-4 py-3 text-sm text-red-600">
                   {error}
@@ -229,7 +246,7 @@ export default function SuperAdminLoginPage() {
                 <div className="flex items-center justify-between">
                   <Label htmlFor="sa-login-password">Password</Label>
                   <Link
-                    href="/forgot-password"
+                    href="/forgot-password?source=super-admin"
                     className="text-xs font-medium text-primary hover:underline"
                   >
                     Forgot password?

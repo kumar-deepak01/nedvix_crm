@@ -103,4 +103,28 @@ describe('GET /auth/callback', () => {
     expect(res.headers.get('location')).toBe('/join/token-1');
     expect(res.headers.get('cache-control')).toBe('no-store');
   });
+
+  it('keeps Super Admin password recovery failures on /reset-password?source=super-admin', async () => {
+    mocks.exchangeCodeForSession.mockResolvedValue({
+      error: { message: 'PKCE code verifier not found' },
+    });
+
+    const invalidRes = await GET(
+      request('code=stale&next=%2Freset-password%3Fsource%3Dsuper-admin'),
+    );
+    expect(invalidRes.status).toBe(303);
+    expect(invalidRes.headers.get('location')).toBe(
+      '/reset-password?source=super-admin&error=link_invalid',
+    );
+
+    const expiredRes = await GET(
+      request(
+        'error=access_denied&error_code=otp_expired&next=%2Freset-password%3Fsource%3Dsuper-admin',
+      ),
+    );
+    expect(expiredRes.status).toBe(303);
+    expect(expiredRes.headers.get('location')).toBe(
+      '/reset-password?source=super-admin&error=link_expired',
+    );
+  });
 });
