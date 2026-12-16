@@ -74,7 +74,7 @@ export async function middleware(request: NextRequest) {
   // Every top-level route under src/app/(dashboard)/ belongs here —
   // middleware.test.ts reads that directory and fails on a missing one.
   const protectedPaths = ['/dashboard', '/inbox', '/contacts', '/calendar', '/pipelines', '/broadcasts', '/automations', '/flows', '/agents', '/notifications', '/settings']
-  if (!user && request.nextUrl.pathname.startsWith('/super-admin') && request.nextUrl.pathname !== '/super-admin/login') {
+  if (!user && request.nextUrl.pathname.startsWith('/super-admin') && request.nextUrl.pathname !== '/super-admin/login' && request.nextUrl.pathname !== '/super-admin/forgot-password') {
     const url = request.nextUrl.clone()
     url.pathname = '/super-admin/login'
     return withRefreshedCookies(NextResponse.redirect(url))
@@ -90,7 +90,8 @@ export async function middleware(request: NextRequest) {
       (request.nextUrl.pathname.startsWith('/api/whatsapp/') &&
         !request.nextUrl.pathname.includes('/webhook')) ||
       (request.nextUrl.pathname.startsWith('/api/super-admin/') &&
-        request.nextUrl.pathname !== '/api/super-admin/login-check')
+        request.nextUrl.pathname !== '/api/super-admin/login-check' &&
+        !request.nextUrl.pathname.startsWith('/api/super-admin/password-reset/'))
     )) {
     return withRefreshedCookies(
       NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

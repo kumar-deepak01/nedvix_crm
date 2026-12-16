@@ -246,7 +246,7 @@ function SuperAdminLoginForm() {
                 <div className="flex items-center justify-between">
                   <Label htmlFor="sa-login-password">Password</Label>
                   <Link
-                    href="/forgot-password?source=super-admin"
+                    href="/super-admin/forgot-password"
                     className="text-xs font-medium text-primary hover:underline"
                   >
                     Forgot password?
