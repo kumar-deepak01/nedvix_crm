@@ -86,6 +86,8 @@ function logAiDiagnostic(
     | 'WHATSAPP_SEND_NOT_CONFIGURED'
     | 'HUMAN_HANDOFF_ACTIVE'
     | 'EMPTY_PROVIDER_RESPONSE'
+    | 'NEWER_INBOUND_SUPERSEDED'
+    | 'REPLY_SLOT_NOT_CLAIMED'
     | 'PROVIDER_REQUEST_FAILED'
     | 'WHATSAPP_SEND_FAILED'
     | 'AI_REPLY_SENT',
@@ -425,6 +427,7 @@ export async function dispatchInboundToAiReply(
       inboundMessageId &&
       (await hasNewerInbound(db, conversationId, inboundMessageId))
     ) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'NEWER_INBOUND_SUPERSEDED')
       return
     }
 
@@ -448,7 +451,12 @@ export async function dispatchInboundToAiReply(
       console.error('[ai auto-reply] claim_ai_reply_slot failed:', claimErr)
       return
     }
-    if (claimed !== true) return
+    if (claimed !== true) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'REPLY_SLOT_NOT_CLAIMED', {
+        maxReplies: config.autoReplyMaxPerConversation,
+      })
+      return
+    }
 
     const sendArgs = {
       accountId,

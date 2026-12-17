@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const { mockRequireRole, mockRequireModuleEnabled, mockCheckConversationAccess } = vi.hoisted(() => ({
@@ -151,5 +153,23 @@ describe("AI Agents Inbox Controls & Entitlement Regression", () => {
       ai_handoff_summary: null,
     });
     expect(updates[0]).not.toHaveProperty("assigned_agent_id");
+  });
+
+  it("migration 083 fixes claim_ai_reply_slot for auto-assigned counsellor threads", () => {
+    const sql = readFileSync(
+      resolve(
+        process.cwd(),
+        "supabase/migrations/083_fix_claim_ai_reply_slot_auto_assign.sql",
+      ),
+      "utf8",
+    );
+    expect(sql).toContain("BEGIN;");
+    expect(sql).toContain("COMMIT;");
+    expect(sql).toContain("AND ai_reply_count < max_replies");
+    expect(sql).toContain("AND NOT ai_autoreply_disabled");
+    expect(sql).not.toContain("AND assigned_agent_id IS NULL");
+    expect(sql).toContain(
+      "REVOKE ALL ON FUNCTION public.claim_ai_reply_slot(UUID, INTEGER) FROM PUBLIC, anon, authenticated",
+    );
   });
 });
