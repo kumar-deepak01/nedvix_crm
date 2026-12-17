@@ -12,6 +12,7 @@ const DEFAULT_SETTINGS = {
   default_date_basis: 'created_at' as const,
   default_view: 'board' as const,
   timezone: null as string | null,
+  default_pipeline_id: null as string | null,
   auto_create_deals: false,
   auto_create_pipeline_id: null as string | null,
   auto_create_stage_id: null as string | null,
@@ -60,6 +61,7 @@ const patchSettingsSchema = z.object({
   default_date_basis: z.enum(DATE_BASIS_OPTIONS).optional(),
   default_view: z.enum(['board', 'list', 'analytics']).optional(),
   timezone: z.string().max(100).nullable().optional(),
+  default_pipeline_id: z.string().uuid().nullable().optional(),
   auto_create_deals: z.boolean().optional(),
   auto_create_pipeline_id: z.string().uuid().nullable().optional(),
   auto_create_stage_id: z.string().uuid().nullable().optional(),
@@ -106,7 +108,7 @@ export async function GET() {
       ctx.supabase
         .from('lead_intelligence_settings')
         .select(
-          'account_id, is_enabled, classification_mode, default_date_range, default_date_basis, default_view, timezone, auto_create_deals, auto_create_pipeline_id, auto_create_stage_id, auto_create_default_temperature, auto_move_stages, auto_scoring_enabled, respect_manual_override, auto_followups_enabled, default_followup_due_minutes, decay_enabled, hot_to_warm_days, warm_to_cold_days, decay_skip_if_upcoming_appointment, decay_skip_if_pending_followup, reengagement_alerts_enabled, auto_whatsapp_followups_enabled, whatsapp_followup_max_attempts, whatsapp_followup_min_interval_hours, whatsapp_followup_business_hours_only, whatsapp_followup_business_start_hour, whatsapp_followup_business_end_hour, whatsapp_followup_stop_on_reply, whatsapp_followup_stop_on_conversion, internal_notifications_enabled, notify_on_hot_lead, notify_on_followup_due, notify_on_followup_overdue, notify_on_reengagement, notify_on_no_show, ai_classification_enabled, ai_analysis_window_minutes, ai_suggestion_only, ai_min_confidence, ai_daily_limit, ai_monthly_limit, ai_max_context_messages, ai_max_output_tokens',
+          'account_id, is_enabled, classification_mode, default_date_range, default_date_basis, default_view, timezone, default_pipeline_id, auto_create_deals, auto_create_pipeline_id, auto_create_stage_id, auto_create_default_temperature, auto_move_stages, auto_scoring_enabled, respect_manual_override, auto_followups_enabled, default_followup_due_minutes, decay_enabled, hot_to_warm_days, warm_to_cold_days, decay_skip_if_upcoming_appointment, decay_skip_if_pending_followup, reengagement_alerts_enabled, auto_whatsapp_followups_enabled, whatsapp_followup_max_attempts, whatsapp_followup_min_interval_hours, whatsapp_followup_business_hours_only, whatsapp_followup_business_start_hour, whatsapp_followup_business_end_hour, whatsapp_followup_stop_on_reply, whatsapp_followup_stop_on_conversion, internal_notifications_enabled, notify_on_hot_lead, notify_on_followup_due, notify_on_followup_overdue, notify_on_reengagement, notify_on_no_show, ai_classification_enabled, ai_analysis_window_minutes, ai_suggestion_only, ai_min_confidence, ai_daily_limit, ai_monthly_limit, ai_max_context_messages, ai_max_output_tokens',
         )
         .eq('account_id', ctx.accountId)
         .maybeSingle(),
@@ -163,6 +165,18 @@ export async function PATCH(request: Request) {
       return NextResponse.json({ error: 'Invalid IANA timezone' }, { status: 400 })
     }
 
+    if (input.default_pipeline_id) {
+      const { data: defPipe } = await ctx.supabase
+        .from('pipelines')
+        .select('id')
+        .eq('id', input.default_pipeline_id)
+        .eq('account_id', ctx.accountId)
+        .maybeSingle()
+      if (!defPipe) {
+        return NextResponse.json({ error: 'Default pipeline does not belong to this organization' }, { status: 400 })
+      }
+    }
+
     if (input.auto_create_pipeline_id) {
       const { data: pipe } = await ctx.supabase
         .from('pipelines')
@@ -201,7 +215,7 @@ export async function PATCH(request: Request) {
         { onConflict: 'account_id' },
       )
       .select(
-        'account_id, is_enabled, classification_mode, default_date_range, default_date_basis, default_view, timezone, auto_create_deals, auto_create_pipeline_id, auto_create_stage_id, auto_create_default_temperature, auto_move_stages, auto_scoring_enabled, respect_manual_override, auto_followups_enabled, default_followup_due_minutes, decay_enabled, hot_to_warm_days, warm_to_cold_days, decay_skip_if_upcoming_appointment, decay_skip_if_pending_followup, reengagement_alerts_enabled, auto_whatsapp_followups_enabled, whatsapp_followup_max_attempts, whatsapp_followup_min_interval_hours, whatsapp_followup_business_hours_only, whatsapp_followup_business_start_hour, whatsapp_followup_business_end_hour, whatsapp_followup_stop_on_reply, whatsapp_followup_stop_on_conversion, internal_notifications_enabled, notify_on_hot_lead, notify_on_followup_due, notify_on_followup_overdue, notify_on_reengagement, notify_on_no_show',
+        'account_id, is_enabled, classification_mode, default_date_range, default_date_basis, default_view, timezone, default_pipeline_id, auto_create_deals, auto_create_pipeline_id, auto_create_stage_id, auto_create_default_temperature, auto_move_stages, auto_scoring_enabled, respect_manual_override, auto_followups_enabled, default_followup_due_minutes, decay_enabled, hot_to_warm_days, warm_to_cold_days, decay_skip_if_upcoming_appointment, decay_skip_if_pending_followup, reengagement_alerts_enabled, auto_whatsapp_followups_enabled, whatsapp_followup_max_attempts, whatsapp_followup_min_interval_hours, whatsapp_followup_business_hours_only, whatsapp_followup_business_start_hour, whatsapp_followup_business_end_hour, whatsapp_followup_stop_on_reply, whatsapp_followup_stop_on_conversion, internal_notifications_enabled, notify_on_hot_lead, notify_on_followup_due, notify_on_followup_overdue, notify_on_reengagement, notify_on_no_show',
       )
       .single()
 

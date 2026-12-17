@@ -5,6 +5,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 function makeFakeAdmin(opts: {
   enabled?: boolean
   autoCreate?: boolean
+  autoCreateStageId?: string | null
   manualOverride?: boolean
   duplicateEvent?: boolean
   raceDealCreate?: boolean
@@ -19,7 +20,7 @@ function makeFakeAdmin(opts: {
             classification_mode: 'rule_based',
             auto_create_deals: opts.autoCreate ?? true,
             auto_create_pipeline_id: 'pipe-1',
-            auto_create_stage_id: 'st-1',
+            auto_create_stage_id: opts.autoCreateStageId === undefined ? 'st-1' : opts.autoCreateStageId,
             auto_create_default_temperature: 'unclassified',
             auto_move_stages: true,
             auto_scoring_enabled: true,
@@ -207,5 +208,28 @@ describe('processInboundLeadIntelligence', () => {
     expect(tables.deals[0].lead_score).toBe(10)
     expect(tables.deals[0].stage_id).toBe('st-1')
     expect(tables.lead_classification_history).toHaveLength(0)
+  })
+
+  it('auto-creates deal using first pipeline stage when auto_create_stage_id is null', async () => {
+    const { admin, tables } = makeFakeAdmin({
+      enabled: true,
+      autoCreate: true,
+      autoCreateStageId: null,
+    })
+    const res = await processInboundLeadIntelligence({
+      admin,
+      accountId: 'acc-1',
+      userId: 'u-1',
+      contactId: 'c-1',
+      contactLabel: 'Deepak',
+      conversationId: 'conv-1',
+      whatsappMessageId: 'wamid-null-stage',
+      messageText: 'Hello, need info',
+      receivedAt: '2026-12-17T07:00:00Z',
+    })
+    expect(res.status).toBe('processed')
+    expect(tables.deals).toHaveLength(1)
+    expect(tables.deals[0].pipeline_id).toBe('pipe-1')
+    expect(tables.deals[0].stage_id).toBe('st-1')
   })
 })

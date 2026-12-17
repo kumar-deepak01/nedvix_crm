@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { LeadIntelligenceSettings, Pipeline, PipelineStage } from "@/types";
+import { createClient } from "@/lib/supabase/client";
 import {
   Dialog,
   DialogContent,
@@ -42,6 +43,8 @@ export function LeadIntelligenceSettingsDialog({
   canEdit,
   onSaved,
 }: LeadIntelligenceSettingsDialogProps) {
+  const supabase = useMemo(() => createClient(), []);
+  const [allStages, setAllStages] = useState<PipelineStage[]>(stages);
   const [isEnabled, setIsEnabled] = useState(false);
   const [autoCreateDeals, setAutoCreateDeals] = useState(false);
   const [autoCreatePipelineId, setAutoCreatePipelineId] = useState<string>("none");
@@ -137,6 +140,20 @@ export function LeadIntelligenceSettingsDialog({
     setAiMinConfidence(String(settings.ai_min_confidence ?? 0.65));
     setAiDailyLimit(String(settings.ai_daily_limit ?? 100));
     setAiMonthlyLimit(String(settings.ai_monthly_limit ?? 2000));
+    setAllStages(stages);
+
+    if (pipelines.length > 0) {
+      supabase
+        .from("pipeline_stages")
+        .select("id, pipeline_id, name, position, color, is_won, is_lost, sla_hours, created_at")
+        .in("pipeline_id", pipelines.map((p) => p.id))
+        .order("position", { ascending: true })
+        .then(({ data }) => {
+          if (data && data.length > 0) {
+            setAllStages(data as PipelineStage[]);
+          }
+        });
+    }
 
     fetch("/api/pipelines/settings")
       .then((r) => (r.ok ? r.json() : null))
@@ -144,7 +161,7 @@ export function LeadIntelligenceSettingsDialog({
         if (d?.aiProviderStatus) setAiProviderInfo(d.aiProviderStatus);
       })
       .catch(() => {});
-  }, [open, settings]);
+  }, [open, settings, pipelines, stages, supabase]);
 
   async function handleSave() {
     if (!canEdit || saving) return;
@@ -237,6 +254,14 @@ export function LeadIntelligenceSettingsDialog({
           </div>
 
           <div className="space-y-3 rounded-lg border border-border p-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-primary">
+              Automatic Lead Creation &amp; Routing
+            </p>
+            {!isEnabled && (
+              <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                Enable Smart Lead Intelligence above to activate automatic lead creation, classification, and stage movement.
+              </p>
+            )}
             <div className="flex items-center justify-between gap-4">
               <div>
                 <p className="text-xs font-medium text-foreground">
@@ -259,14 +284,17 @@ export function LeadIntelligenceSettingsDialog({
                   <Label className="text-[11px] text-muted-foreground">Target Pipeline</Label>
                   <Select
                     value={autoCreatePipelineId}
-                    onValueChange={(v) => setAutoCreatePipelineId(v ?? "none")}
+                    onValueChange={(v) => {
+                      setAutoCreatePipelineId(v ?? "none");
+                      setAutoCreateStageId("none");
+                    }}
                     disabled={!canEdit || saving}
                   >
                     <SelectTrigger className="h-8 text-xs">
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">Select pipeline</SelectItem>
+                      <SelectItem value="none">First available pipeline</SelectItem>
                       {pipelines.map((p) => (
                         <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>
                       ))}
@@ -284,8 +312,8 @@ export function LeadIntelligenceSettingsDialog({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="none">Select initial stage</SelectItem>
-                      {stages
+                      <SelectItem value="none">First stage (automatic)</SelectItem>
+                      {allStages
                         .filter((s) =>
                           autoCreatePipelineId === "none"
                             ? true

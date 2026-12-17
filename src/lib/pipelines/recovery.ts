@@ -27,9 +27,9 @@ export async function recoverMissedInboundMessages(
   for (const acc of accounts) {
     const { data: inboundMsgs } = await db
       .from('messages')
-      .select('id, conversation_id, whatsapp_message_id, content, created_at')
-      .eq('account_id', acc.account_id)
-      .eq('direction', 'inbound')
+      .select('id, conversation_id, whatsapp_message_id, content, created_at, conversations!inner(account_id)')
+      .eq('conversations.account_id', acc.account_id)
+      .eq('sender_type', 'customer')
       .not('whatsapp_message_id', 'is', null)
       .gte('created_at', windowStartIso)
       .lte('created_at', windowEndIso)

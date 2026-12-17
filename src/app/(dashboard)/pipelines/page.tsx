@@ -23,6 +23,7 @@ import { LeadIntelligenceSettingsDialog } from "@/components/pipelines/lead-inte
 import { ClassificationRulesDialog } from "@/components/pipelines/classification-rules-dialog";
 import { FollowupsView } from "@/components/pipelines/followups-view";
 import { AnalyzeExistingLeadsDialog } from "@/components/pipelines/analyze-existing-leads-dialog";
+import { PipelineTemplateGalleryDialog } from "@/components/pipelines/pipeline-template-gallery-dialog";
 import type {
   DateBasis,
   DateRangePreset,
@@ -71,6 +72,8 @@ import {
   SlidersHorizontal,
   Calendar,
   AlertCircle,
+  Layers,
+  Star,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useCan } from "@/hooks/use-can";
@@ -146,6 +149,10 @@ export default function PipelinesPage() {
   const [intelSettingsOpen, setIntelSettingsOpen] = useState(false);
   const [rulesOpen, setRulesOpen] = useState(false);
   const [analyzeBatchOpen, setAnalyzeBatchOpen] = useState(false);
+  const [templateGalleryOpen, setTemplateGalleryOpen] = useState(false);
+  const [setDefaultOpen, setSetDefaultOpen] = useState(false);
+  const [alsoUpdateRouting, setAlsoUpdateRouting] = useState(false);
+  const [savingDefault, setSavingDefault] = useState(false);
   const [insightsDeal, setInsightsDeal] = useState<Deal | null>(null);
   const [insightsOpen, setInsightsOpen] = useState(false);
 
@@ -163,6 +170,7 @@ export default function PipelinesPage() {
 
   // Guard against double-seeding (React StrictMode double-effect in dev).
   const seedAttempted = useRef(false);
+  const userSelectedPipeline = useRef(false);
 
   const loadPipelines = useCallback(async () => {
     const { data, error } = await supabase
@@ -305,6 +313,13 @@ export default function PipelinesPage() {
           if (s.default_date_range) setDateRange(s.default_date_range as DateRangePreset);
           if (s.default_date_basis) setDateBasis(s.default_date_basis);
           if (s.default_view) setViewMode(s.default_view);
+          if (s.default_pipeline_id && !userSelectedPipeline.current) {
+            setSelectedPipelineId((prev) =>
+              pipelines.length === 0 || pipelines.some((p) => p.id === s.default_pipeline_id)
+                ? (s.default_pipeline_id as string)
+                : prev,
+            );
+          }
         }
       })
       .catch(() => {});
@@ -335,8 +350,13 @@ export default function PipelinesPage() {
       if (cancelled) return;
       setPipelines(list);
       if (list.length > 0) {
+        const preferredId =
+          intelSettings?.default_pipeline_id &&
+          list.some((p) => p.id === intelSettings.default_pipeline_id)
+            ? intelSettings.default_pipeline_id
+            : list[0].id;
         setSelectedPipelineId((prev) =>
-          prev && list.some((p) => p.id === prev) ? prev : list[0].id,
+          prev && list.some((p) => p.id === prev) ? prev : preferredId,
         );
       } else {
         setSelectedPipelineId("");
@@ -602,6 +622,50 @@ export default function PipelinesPage() {
   }
 
   const selectedPipeline = pipelines.find((p) => p.id === selectedPipelineId);
+  const defaultPipelineId =
+    intelSettings?.default_pipeline_id &&
+    pipelines.some((p) => p.id === intelSettings.default_pipeline_id)
+      ? intelSettings.default_pipeline_id
+      : pipelines[0]?.id ?? "";
+  const isViewingDefault =
+    Boolean(selectedPipelineId) && selectedPipelineId === defaultPipelineId;
+
+  async function handleConfirmSetDefault() {
+    if (!canEditSettings || !selectedPipelineId || savingDefault) return;
+    setSavingDefault(true);
+    try {
+      const entryStage = stages[0]?.id ?? null;
+      const bodyPayload = alsoUpdateRouting
+        ? {
+            default_pipeline_id: selectedPipelineId,
+            auto_create_pipeline_id: selectedPipelineId,
+            auto_create_stage_id: entryStage,
+          }
+        : {
+            default_pipeline_id: selectedPipelineId,
+          };
+      const res = await fetch("/api/pipelines/settings", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(bodyPayload),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(json?.error || "Failed to update default pipeline");
+      if (json?.settings) {
+        setIntelSettings(json.settings as LeadIntelligenceSettings);
+      }
+      toast.success(
+        alsoUpdateRouting
+          ? `Set "${selectedPipeline?.name}" as default and updated automatic lead routing`
+          : `Set "${selectedPipeline?.name}" as organization default`,
+      );
+      setSetDefaultOpen(false);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to save default pipeline");
+    } finally {
+      setSavingDefault(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -633,11 +697,22 @@ export default function PipelinesPage() {
               <span className="font-semibold">
                 {selectedPipeline?.name ?? t("selectPipeline")}
               </span>
+              {selectedPipeline && (
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
+                    isViewingDefault
+                      ? "bg-primary/15 text-primary"
+                      : "bg-muted text-muted-foreground"
+                  }`}
+                >
+                  {isViewingDefault ? "Default" : "Viewing"}
+                </span>
+              )}
               <ChevronDown className="h-4 w-4 text-muted-foreground" />
             </DropdownMenuTrigger>
             <DropdownMenuContent
               align="start"
-              className="w-64 border-border bg-popover text-popover-foreground"
+              className="w-72 border-border bg-popover text-popover-foreground"
             >
               {pipelines.length === 0 && (
                 <DropdownMenuItem disabled className="text-muted-foreground">
@@ -647,18 +722,49 @@ export default function PipelinesPage() {
               {pipelines.map((p) => (
                 <DropdownMenuItem
                   key={p.id}
-                  onClick={() => setSelectedPipelineId(p.id)}
-                  className={
+                  onClick={() => {
+                    userSelectedPipeline.current = true;
+                    setSelectedPipelineId(p.id);
+                  }}
+                  className={`flex items-center justify-between gap-2 ${
                     p.id === selectedPipelineId
                       ? "text-primary"
                       : "text-popover-foreground"
-                  }
+                  }`}
                 >
-                  <GitBranch className="mr-2 h-3.5 w-3.5" />
-                  {p.name}
+                  <span className="flex items-center truncate">
+                    <GitBranch className="mr-2 h-3.5 w-3.5 shrink-0" />
+                    <span className="truncate">{p.name}</span>
+                  </span>
+                  {p.id === defaultPipelineId && (
+                    <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary shrink-0">
+                      Default
+                    </span>
+                  )}
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator className="bg-border" />
+              {canEditSettings && selectedPipeline && !isViewingDefault && (
+                <DropdownMenuItem
+                  onClick={() => {
+                    setAlsoUpdateRouting(false);
+                    setSetDefaultOpen(true);
+                  }}
+                  className="text-popover-foreground"
+                >
+                  <Star className="mr-2 h-3.5 w-3.5 text-primary" />
+                  Set as Default Pipeline
+                </DropdownMenuItem>
+              )}
+              {canEditSettings && (
+                <DropdownMenuItem
+                  onClick={() => setTemplateGalleryOpen(true)}
+                  className="text-popover-foreground"
+                >
+                  <Layers className="mr-2 h-3.5 w-3.5 text-primary" />
+                  Create from Template
+                </DropdownMenuItem>
+              )}
               {selectedPipeline && (
                 <DropdownMenuItem
                   onClick={() => setSettingsOpen(true)}
@@ -759,6 +865,16 @@ export default function PipelinesPage() {
             </Button>
           )}
 
+          <GatedButton
+            variant="outline"
+            canAct={canEditSettings}
+            gateReason={tGate("reasons.createPipelines")}
+            onClick={() => setTemplateGalleryOpen(true)}
+            className="border-border bg-card text-foreground hover:bg-muted"
+          >
+            <Layers className="mr-1.5 h-3.5 w-3.5" />
+            Templates
+          </GatedButton>
           <GatedButton
             variant="outline"
             canAct={canEditSettings}
@@ -1278,6 +1394,60 @@ export default function PipelinesPage() {
         timeZone={intelSettings?.timezone}
         onCompleted={() => refreshDeals()}
       />
+
+      {/* Pipeline Template Gallery */}
+      <PipelineTemplateGalleryDialog
+        open={templateGalleryOpen}
+        onOpenChange={setTemplateGalleryOpen}
+        accountId={accountId}
+        canEdit={canEditSettings}
+        onCreated={async (created) => {
+          setSelectedPipelineId(created.id);
+          await refreshPipelines();
+        }}
+      />
+
+      {/* Set Default Pipeline Confirmation */}
+      <Dialog open={setDefaultOpen} onOpenChange={setSetDefaultOpen}>
+        <DialogContent className="sm:max-w-md bg-card border-border">
+          <DialogHeader>
+            <DialogTitle className="text-foreground">
+              Set &ldquo;{selectedPipeline?.name}&rdquo; as Default Pipeline?
+            </DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3 py-2 text-xs text-muted-foreground">
+            <p>
+              All team members will see <span className="font-semibold text-foreground">{selectedPipeline?.name}</span> when opening Pipelines. Existing deals in other pipelines will not be moved.
+            </p>
+            <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/20 p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={alsoUpdateRouting}
+                onChange={(e) => setAlsoUpdateRouting(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="block font-medium text-foreground">
+                  Also route new automatic WhatsApp leads here
+                </span>
+                Updates Automatic Lead Creation to &ldquo;{selectedPipeline?.name}&rdquo; → &ldquo;{stages[0]?.name ?? "First stage"}&rdquo;.
+              </span>
+            </label>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setSetDefaultOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={handleConfirmSetDefault}
+              disabled={savingDefault}
+              className="bg-primary text-primary-foreground"
+            >
+              {savingDefault ? "Saving..." : "Set as Default"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

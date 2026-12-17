@@ -119,35 +119,54 @@ export async function processInboundLeadIntelligence(
 
     deal = (existingDeals?.[0] as Deal | undefined) ?? null
 
-    if (
-      !deal &&
-      settings.auto_create_deals &&
-      settings.auto_create_pipeline_id &&
-      settings.auto_create_stage_id
-    ) {
-      // Verify pipeline & stage ownership before auto-creating
-      const [{ data: pipeRow }, { data: stageRow }, { data: acctRow }] = await Promise.all([
-        admin
-          .from('pipelines')
-          .select('id')
-          .eq('id', settings.auto_create_pipeline_id)
-          .eq('account_id', accountId)
-          .maybeSingle(),
-        admin
-          .from('pipeline_stages')
-          .select('id, pipeline_id')
-          .eq('id', settings.auto_create_stage_id)
-          .eq('pipeline_id', settings.auto_create_pipeline_id)
-          .maybeSingle(),
-        admin
-          .from('accounts')
-          .select('default_currency')
-          .eq('id', accountId)
-          .maybeSingle(),
-      ])
+    if (!deal && settings.auto_create_deals) {
+      // Verify pipeline & stage ownership before auto-creating, falling back to
+      // the configured pipeline's first stage (or org's default pipeline) when unset.
+      const pipeRes = settings.auto_create_pipeline_id
+        ? await admin
+            .from('pipelines')
+            .select('id')
+            .eq('id', settings.auto_create_pipeline_id)
+            .eq('account_id', accountId)
+            .maybeSingle()
+        : await admin
+            .from('pipelines')
+            .select('id')
+            .eq('account_id', accountId)
+            .order('created_at', { ascending: true })
+            .limit(1)
+            .maybeSingle()
 
-      if (pipeRow && stageRow) {
-        const { data: createdDeal, error: createErr } = await admin
+      const pipeRow = pipeRes.data as { id: string } | null
+
+      if (pipeRow) {
+        const [stageRes, acctRes] = await Promise.all([
+          settings.auto_create_stage_id
+            ? admin
+                .from('pipeline_stages')
+                .select('id, pipeline_id')
+                .eq('id', settings.auto_create_stage_id)
+                .eq('pipeline_id', pipeRow.id)
+                .maybeSingle()
+            : admin
+                .from('pipeline_stages')
+                .select('id, pipeline_id')
+                .eq('pipeline_id', pipeRow.id)
+                .order('position', { ascending: true })
+                .limit(1)
+                .maybeSingle(),
+          admin
+            .from('accounts')
+            .select('default_currency')
+            .eq('id', accountId)
+            .maybeSingle(),
+        ])
+
+        const stageRow = stageRes.data as { id: string; pipeline_id: string } | null
+        const acctRow = acctRes.data as { default_currency?: string | null } | null
+
+        if (stageRow) {
+          const { data: createdDeal, error: createErr } = await admin
           .from('deals')
           .insert({
             account_id: accountId,
@@ -184,9 +203,10 @@ export async function processInboundLeadIntelligence(
             .eq('status', 'open')
             .limit(1)
           deal = (raced?.[0] as Deal | undefined) ?? null
-        } else if (createdDeal) {
-          deal = createdDeal as unknown as Deal
-          isNewDeal = true
+          } else if (createdDeal) {
+            deal = createdDeal as unknown as Deal
+            isNewDeal = true
+          }
         }
       }
     }

@@ -487,6 +487,7 @@ export interface LeadIntelligenceSettings {
   default_date_basis: 'created_at' | 'last_customer_activity_at' | 'stage_entered_at' | 'closed_at';
   default_view: 'board' | 'list' | 'analytics';
   timezone: string | null;
+  default_pipeline_id?: string | null;
   auto_create_deals?: boolean;
   auto_create_pipeline_id?: string | null;
   auto_create_stage_id?: string | null;
