@@ -400,4 +400,44 @@ describe("SA5 Resource Monitoring & Security", () => {
     expect(overviewSrc).not.toContain(".channel(");
     expect(overviewSrc).not.toContain("Metrics Planned in Phase SA5");
   });
+
+  it("migration 084 fixes messages.sender_type and automation_logs.created_at while preserving security", () => {
+    const sql084 = readFileSync(
+      resolve(process.cwd(), "supabase/migrations/084_fix_measure_organization_usage_snapshot.sql"),
+      "utf8",
+    );
+    expect(sql084).toContain("m.sender_type = 'customer'");
+    expect(sql084).toContain("m.sender_type <> 'customer'");
+    expect(sql084).toContain("FROM public.automation_logs WHERE account_id = p_account_id");
+    expect(sql084).toContain("COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')");
+    expect(sql084).not.toContain("m.direction");
+    expect(sql084).not.toContain("FILTER (WHERE executed_at");
+    expect(sql084).toContain(
+      "REVOKE ALL ON FUNCTION public.measure_organization_usage_snapshot(UUID, DATE) FROM PUBLIC, anon, authenticated",
+    );
+    expect(sql084).toContain(
+      "GRANT EXECUTE ON FUNCTION public.measure_organization_usage_snapshot(UUID, DATE) TO service_role",
+    );
+  });
+
+  it("migration 085 fixes flow_run_events.flow_run_id while preserving 084 fixes and security", () => {
+    const sql085 = readFileSync(
+      resolve(
+        process.cwd(),
+        "supabase/migrations/085_fix_measure_organization_usage_snapshot_flow_run_events.sql",
+      ),
+      "utf8",
+    );
+    expect(sql085).toContain("INNER JOIN public.flow_runs r ON r.id = t.flow_run_id");
+    expect(sql085).not.toContain("r.id = t.run_id");
+    expect(sql085).toContain("m.sender_type = 'customer'");
+    expect(sql085).toContain("FROM public.automation_logs WHERE account_id = p_account_id");
+    expect(sql085).toContain("COUNT(*) FILTER (WHERE created_at >= NOW() - INTERVAL '24 hours')");
+    expect(sql085).toContain(
+      "REVOKE ALL ON FUNCTION public.measure_organization_usage_snapshot(UUID, DATE) FROM PUBLIC, anon, authenticated",
+    );
+    expect(sql085).toContain(
+      "GRANT EXECUTE ON FUNCTION public.measure_organization_usage_snapshot(UUID, DATE) TO service_role",
+    );
+  });
 });
