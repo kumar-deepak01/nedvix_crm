@@ -251,23 +251,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // account name lookup itself can't.
         let accountRow: AccountSummary | null = null;
         if (data.account_id) {
-          let { data: account, error: accountErr } = await supabase
+          const { data: account, error: accountErr } = await supabase
             .from("accounts")
             .select("id, name, default_currency, status, activated_at, expires_at")
             .eq("id", data.account_id)
             .maybeSingle();
-          if (
-            accountErr &&
-            (accountErr.code === "42703" || accountErr.code === "PGRST204")
-          ) {
-            const fallback = await supabase
-              .from("accounts")
-              .select("id, name, default_currency")
-              .eq("id", data.account_id)
-              .maybeSingle();
-            account = fallback.data as typeof account;
-            accountErr = fallback.error;
-          }
           if (accountErr) {
             console.error("[AuthProvider] fetchAccount error:", {
               message: accountErr.message,

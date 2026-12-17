@@ -88,7 +88,7 @@ describe('POST /api/ai/autoreply/[conversationId]', () => {
     expect(body.code).toBe('CONVERSATION_LOCKED')
   })
 
-  it('allows admin to assign_to_me on Take over and unassign on Resume AI (regression)', async () => {
+  it('allows admin to assign_to_me on Take over and preserves counsellor assignment on Resume AI', async () => {
     h.role = 'admin'
     h.userId = 'admin-1'
 
@@ -112,7 +112,7 @@ describe('POST /api/ai/autoreply/[conversationId]', () => {
       { params: Promise.resolve({ conversationId: 'conv-1' }) },
     )
     expect(res2.status).toBe(200)
-    expect(h.lastUpdate?.assigned_agent_id).toBeNull()
+    expect(h.lastUpdate).not.toHaveProperty('assigned_agent_id')
   })
 
   it('allows agent to pause/resume AI on their own conversation without modifying assigned_agent_id', async () => {

@@ -171,21 +171,11 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   // and takes down the entire account context (issue #294). A lookup by
   // id needs no relationship inference and is gated by the same accounts
   // RLS, so it stays robust against cache staleness and older schemas.
-  let { data: account, error: accountErr } = await supabase
+  const { data: account, error: accountErr } = await supabase
     .from("accounts")
     .select("id, name, status, activated_at, expires_at")
     .eq("id", data.account_id)
     .maybeSingle();
-
-  if (accountErr && (accountErr.code === "42703" || accountErr.code === "PGRST204")) {
-    const fallback = await supabase
-      .from("accounts")
-      .select("id, name")
-      .eq("id", data.account_id)
-      .maybeSingle();
-    account = fallback.data as typeof account;
-    accountErr = fallback.error;
-  }
 
   if (accountErr) {
     console.error("[getCurrentAccount] account fetch error:", accountErr);

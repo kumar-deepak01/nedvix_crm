@@ -165,21 +165,11 @@ export async function resolveServerIdentity(): Promise<ResolvedIdentity> {
       rawProfile?.account_id &&
       isAccountRole(rawProfile.account_role)
     ) {
-      let { data: acc, error: accErr } = await admin
+      const { data: acc, error: accErr } = await admin
         .from("accounts")
         .select("status, activated_at, expires_at")
         .eq("id", rawProfile.account_id)
         .maybeSingle();
-
-      if (accErr && (accErr.code === "42703" || accErr.code === "PGRST204")) {
-        const fallback = await admin
-          .from("accounts")
-          .select("id")
-          .eq("id", rawProfile.account_id)
-          .maybeSingle();
-        acc = fallback.data as typeof acc;
-        accErr = fallback.error;
-      }
 
       if (accErr) {
         return {

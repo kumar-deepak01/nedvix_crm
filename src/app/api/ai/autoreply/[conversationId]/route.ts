@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { requireModuleEnabled } from '@/lib/platform/entitlements'
 import { canManageMembers } from '@/lib/auth/roles'
 import { checkConversationAccess } from '@/lib/auth/conversation-access'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
@@ -32,6 +33,7 @@ type Params = { params: Promise<{ conversationId: string }> }
 export async function POST(request: Request, { params }: Params) {
   try {
     const { supabase, accountId, userId, role } = await requireRole('agent')
+    await requireModuleEnabled(accountId, 'agents')
 
     // Reuse the send bucket: this is a cheap per-user inbox action and
     // toggling it in a tight loop has no legitimate use.
@@ -92,8 +94,9 @@ export async function POST(request: Request, { params }: Params) {
     if (paused) {
       if (assignToMe && isAdmin) update.assigned_agent_id = userId
     } else {
-      // Only owner/admin can release assigned_agent_id when handing back to AI.
-      if (isAdmin) {
+      // Preserve counsellor assignments on Resume AI so Auto-Assign + Chat-Lock
+      // keep working; only unassign if explicitly requested by an admin.
+      if (isAdmin && body.unassign === true) {
         update.assigned_agent_id = null
       }
       // Give the bot a fresh reply budget on this thread. This is a

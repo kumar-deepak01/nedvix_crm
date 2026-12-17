@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { supabaseAdmin } from './admin-client'
 import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
 import { loadAiConfig } from './config'
@@ -69,6 +70,45 @@ interface DispatchArgs {
  * reacting to a customer message that just landed — so no separate
  * window check is needed.
  */
+function logAiDiagnostic(
+  correlationId: string,
+  accountId: string,
+  conversationId: string,
+  reason:
+    | 'ACCOUNT_RESTRICTED_OR_FEATURE_LOCKED'
+    | 'AI_CONFIG_NOT_FOUND'
+    | 'AI_DISABLED'
+    | 'HAS_ACTIVE_AUTO_RESPONDERS'
+    | 'CONVERSATION_NOT_FOUND'
+    | 'CONVERSATION_ASSIGNED'
+    | 'CONVERSATION_PAUSED'
+    | 'REPLY_LIMIT_REACHED'
+    | 'WHATSAPP_SEND_NOT_CONFIGURED'
+    | 'HUMAN_HANDOFF_ACTIVE'
+    | 'EMPTY_PROVIDER_RESPONSE'
+    | 'PROVIDER_REQUEST_FAILED'
+    | 'WHATSAPP_SEND_FAILED'
+    | 'AI_REPLY_SENT',
+  extra?: Record<string, unknown>,
+) {
+  const payload = {
+    correlationId,
+    accountId,
+    conversationId,
+    reason,
+    ...(extra ?? {}),
+  }
+  if (
+    reason === 'PROVIDER_REQUEST_FAILED' ||
+    reason === 'WHATSAPP_SEND_FAILED' ||
+    reason === 'EMPTY_PROVIDER_RESPONSE'
+  ) {
+    console.error('[ai-auto-reply]', JSON.stringify(payload))
+  } else {
+    console.info('[ai-auto-reply]', JSON.stringify(payload))
+  }
+}
+
 export async function dispatchInboundToAiReply(
   args: DispatchArgs,
 ): Promise<void> {
@@ -86,20 +126,20 @@ export async function dispatchInboundToAiReply(
     perf,
   } = args
 
+  const correlationId = inboundMessageId ?? randomUUID().slice(0, 8)
+
   try {
-    if (!(await isAccountModuleEnabled(accountId, 'agents'))) {
-      return
-    }
     const db = supabaseAdmin()
     let typingPromise: Promise<void> = Promise.resolve()
 
     try {
-      // Run independent eligibility checks & conversation history fetch in
-    // parallel instead of 5 sequential round-trips.
-    const [config, hasAutoResponders, convRes, waCreds, messages] =
+      // Run entitlement check, independent eligibility checks & conversation history fetch in
+      // parallel instead of sequential round-trips.
+    const [moduleEnabled, config, hasAutoResponders, convRes, waCreds, messages] =
       await (perf
         ? perf.measure('ai.eligibility_and_context', () =>
             Promise.all([
+              isAccountModuleEnabled(accountId, 'agents'),
               preloadedConfig !== undefined
                 ? Promise.resolve(preloadedConfig)
                 : loadAiConfig(db, accountId),
@@ -127,6 +167,7 @@ export async function dispatchInboundToAiReply(
             ]),
           )
         : Promise.all([
+            isAccountModuleEnabled(accountId, 'agents'),
             preloadedConfig !== undefined
               ? Promise.resolve(preloadedConfig)
               : loadAiConfig(db, accountId),
@@ -153,21 +194,53 @@ export async function dispatchInboundToAiReply(
             buildConversationContext(db, conversationId),
           ]))
 
-    if (!config || !config.autoReplyEnabled) return
-    if (hasAutoResponders) return
+    if (!moduleEnabled) {
+      logAiDiagnostic(
+        correlationId,
+        accountId,
+        conversationId,
+        'ACCOUNT_RESTRICTED_OR_FEATURE_LOCKED',
+      )
+      return
+    }
+
+    if (!config) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'AI_CONFIG_NOT_FOUND')
+      return
+    }
+    if (!config.autoReplyEnabled) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'AI_DISABLED')
+      return
+    }
+    if (hasAutoResponders) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'HAS_ACTIVE_AUTO_RESPONDERS')
+      return
+    }
 
     const { data: conv, error: convErr } = convRes
-    if (convErr || !conv) return
-    if (conv.assigned_agent_id) return // a human owns this thread
-    if (conv.ai_autoreply_disabled) return // handed off / turned off here
+    if (convErr || !conv) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'CONVERSATION_NOT_FOUND')
+      return
+    }
+    if (conv.ai_autoreply_disabled) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'CONVERSATION_PAUSED')
+      return // handed off / turned off here
+    }
     // Cheap early-out; the authoritative cap check is the atomic claim
     // below (this read can race a concurrent inbound).
-    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
+    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'REPLY_LIMIT_REACHED', {
+        replyCount: conv.ai_reply_count,
+        maxReplies: config.autoReplyMaxPerConversation,
+      })
+      return
+    }
 
     // Skip before spending LLM tokens or consuming a reply-cap slot when
     // the workspace is in receive-only mode (no access token).
     if (!waCreds) {
       console.warn(`[ai auto-reply] skipped: ${WHATSAPP_SEND_NOT_CONFIGURED}`)
+      logAiDiagnostic(correlationId, accountId, conversationId, 'WHATSAPP_SEND_NOT_CONFIGURED')
       return
     }
 
@@ -333,6 +406,7 @@ export async function dispatchInboundToAiReply(
           .eq('id', conversationId)
           .is('assigned_agent_id', null)
       }
+      logAiDiagnostic(correlationId, accountId, conversationId, 'HUMAN_HANDOFF_ACTIVE')
       return
     }
 
@@ -340,6 +414,10 @@ export async function dispatchInboundToAiReply(
       console.warn(
         `[ai auto-reply] provider returned empty text without handoff for conversation ${conversationId}`,
       )
+      logAiDiagnostic(correlationId, accountId, conversationId, 'EMPTY_PROVIDER_RESPONSE', {
+        provider: config.provider,
+        model: config.model,
+      })
       return
     }
 
@@ -382,14 +460,27 @@ export async function dispatchInboundToAiReply(
       ...(preloadedWaCreds ? { preloadedCreds: preloadedWaCreds } : {}),
       ...(preloadedContact ? { preloadedContact } : {}),
     }
-    await (perf
+    const sendResult = await (perf
       ? perf.measure('ai.outbound_send', () => engineSendText(sendArgs))
       : engineSendText(sendArgs))
+    if (sendResult && typeof sendResult === 'object' && 'skipped' in sendResult && sendResult.skipped) {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'WHATSAPP_SEND_FAILED', {
+        skipped: true,
+      })
+    } else {
+      logAiDiagnostic(correlationId, accountId, conversationId, 'AI_REPLY_SENT', {
+        provider: config.provider,
+        model: config.model,
+      })
+    }
     } finally {
       await typingPromise
     }
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)
+    logAiDiagnostic(correlationId, accountId, conversationId, 'PROVIDER_REQUEST_FAILED', {
+      error: err instanceof Error ? err.message.slice(0, 160) : 'unknown_error',
+    })
   }
 }
 

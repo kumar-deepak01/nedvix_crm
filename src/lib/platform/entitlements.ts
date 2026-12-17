@@ -84,9 +84,11 @@ export async function isAccountModuleEnabled(
   accountId: string,
   moduleId: CrmModuleId,
 ): Promise<boolean> {
-  const active = await isAccountActiveForBackground(accountId);
+  const [active, locked] = await Promise.all([
+    isAccountActiveForBackground(accountId),
+    getAccountLockedModules(accountId),
+  ]);
   if (!active) return false;
-  const locked = await getAccountLockedModules(accountId);
   return !locked.has(moduleId);
 }
 

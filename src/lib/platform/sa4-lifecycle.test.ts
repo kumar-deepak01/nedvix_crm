@@ -141,6 +141,10 @@ describe("SA4 organization lifecycle, suspension, expiry & archival", () => {
     mockAccountError = { code: "50000", message: "db down" };
     invalidateAccountLifecycleCache("acc-1");
     expect(await isAccountActiveForBackground("acc-1")).toBe(false);
+
+    mockAccountError = { code: "42703", message: "column status does not exist" };
+    invalidateAccountLifecycleCache("acc-1");
+    expect(await isAccountActiveForBackground("acc-1")).toBe(false);
   });
 
   it("blocks unauthorized lifecycle API mutations and executes authorized RPC", async () => {
@@ -201,5 +205,31 @@ describe("SA4 organization lifecycle, suspension, expiry & archival", () => {
     expect(sql).toContain("sa4_lifecycle_guard");
     expect(sql).toContain("ALTER PUBLICATION supabase_realtime ADD TABLE public.accounts");
     expect(sql).toContain("REVOKE ALL ON FUNCTION public.manage_organization_lifecycle");
+  });
+
+  it("verifies corrective migration 082 repairs messages RLS, uses SECURITY INVOKER trigger, and enforces isolation", () => {
+    const sql = readFileSync(
+      join(process.cwd(), "supabase/migrations/082_repair_organization_lifecycle.sql"),
+      "utf8",
+    );
+    expect(sql).toContain("BEGIN;");
+    expect(sql).toContain("COMMIT;");
+    expect(sql).toContain("ADD COLUMN IF NOT EXISTS status TEXT NOT NULL DEFAULT 'active'");
+    expect(sql).toContain("CREATE TRIGGER trg_guard_accounts_lifecycle");
+    expect(sql).toContain("SECURITY INVOKER");
+    expect(sql).not.toContain("auth.uid() IS NULL");
+    expect(sql).toContain("REVOKE ALL ON FUNCTION public.is_account_accessible(UUID) FROM PUBLIC, anon");
+    expect(sql).toContain("REVOKE ALL ON FUNCTION public.manage_organization_lifecycle(UUID, UUID, TEXT, TEXT, TIMESTAMPTZ, INTEGER, TEXT) FROM PUBLIC, anon, authenticated");
+    expect(sql).toContain("public.is_account_member(p_account_id)");
+    expect(sql).toContain("pg_catalog.current_setting('role', true)");
+    expect(sql).toContain("column_name = 'account_id'");
+    expect(sql).toContain("c.id = messages.conversation_id");
+
+    const rollback = readFileSync(
+      join(process.cwd(), "supabase/rollbacks/082_repair_organization_lifecycle.rollback.sql"),
+      "utf8",
+    );
+    expect(rollback).toContain('DROP POLICY IF EXISTS "sa4_lifecycle_guard" ON public.messages');
+    expect(rollback).not.toContain("DROP COLUMN IF EXISTS status");
   });
 });

@@ -101,8 +101,7 @@ export function invalidateAccountLifecycleCache(accountId: string): void {
 
 /**
  * Authoritative background/cron/API-key lifecycle check.
- * Fails closed on unexpected DB errors; allows pre-079 schemas where columns
- * do not yet exist (42703).
+ * Always fails closed on database errors.
  */
 export async function isAccountActiveForBackground(
   accountId: string,
@@ -122,9 +121,6 @@ export async function isAccountActiveForBackground(
       .maybeSingle();
 
     if (error) {
-      if (error.code === "42703" || error.code === "PGRST204") {
-        return true;
-      }
       console.error("[lifecycle] background check failed, failing closed:", error.message);
       return false;
     }
