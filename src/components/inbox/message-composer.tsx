@@ -557,7 +557,7 @@ export function MessageComposer({
   // ---- Render --------------------------------------------------------
 
   return (
-    <div className="border-t border-border bg-card p-3">
+    <div className="shrink-0 border-t border-border bg-card px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] sm:p-3">
       {replyTo && (
         <div className="mb-2">
           <ReplyQuote

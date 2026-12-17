@@ -14,6 +14,12 @@ import { ConversationList, type LockedConversation } from "@/components/inbox/co
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
 import { MessageThread } from "@/components/inbox/message-thread";
 import { ContactSidebar } from "@/components/inbox/contact-sidebar";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { toast } from "sonner";
 import { WifiOff, Lock, ArrowLeft } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -617,9 +623,24 @@ function InboxPageInner() {
     [deepLinkConvId, activeConversation, lockedConversations],
   );
   const hasActiveConv = !!activeConversation || !!lockedMatch;
+  const [mobileContactOpen, setMobileContactOpen] = useState(false);
+
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent("wacrm:mobile-chat-open", { detail: { open: hasActiveConv } }),
+    );
+  }, [hasActiveConv]);
+
+  useEffect(() => {
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent("wacrm:mobile-chat-open", { detail: { open: false } }),
+      );
+    };
+  }, []);
 
   return (
-    <div className="-m-4 flex h-[calc(100vh-3.5rem)] flex-col overflow-hidden sm:-m-6">
+    <div className="-m-4 flex h-[calc(100%+2rem)] flex-col overflow-hidden sm:-m-6 sm:h-[calc(100%+3rem)]">
       {/* WhatsApp connection banner — in the flex column, not absolute,
           so it pushes the panels down instead of overlapping them. */}
       {whatsappConnected === false && (
@@ -706,6 +727,7 @@ function InboxPageInner() {
               onRefresh={handleManualRefresh}
               contactPanelOpen={contactPanelOpen}
               onToggleContactPanel={handleToggleContactPanel}
+              onOpenMobileContact={() => setMobileContactOpen(true)}
               hasAccessToken={hasAccessToken}
             />
           )}
@@ -726,6 +748,29 @@ function InboxPageInner() {
               }
             />
           </div>
+        )}
+
+        {/* Mobile Contact Details Drawer — mounted only when opened */}
+        {mobileContactOpen && !panelFits && activeContact && (
+          <Dialog open={mobileContactOpen} onOpenChange={setMobileContactOpen}>
+            <DialogContent className="max-w-[95vw] sm:max-w-md max-h-[88dvh] overflow-y-auto p-0 bg-card border-border">
+              <DialogHeader className="px-4 pt-4 pb-2 border-b border-border">
+                <DialogTitle className="text-sm font-semibold text-foreground">
+                  {activeContact.name || activeContact.phone}
+                </DialogTitle>
+              </DialogHeader>
+              <div className="overflow-y-auto">
+                <ContactSidebar
+                  contact={activeContact}
+                  assignedAgentName={
+                    activeConversation?.assigned_agent_id
+                      ? agentNames[activeConversation.assigned_agent_id]
+                      : null
+                  }
+                />
+              </div>
+            </DialogContent>
+          </Dialog>
         )}
       </div>
     </div>

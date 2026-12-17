@@ -188,11 +188,13 @@ html[data-theme="rose"] {
   }
   body {
     @apply bg-background text-foreground;
+    overflow-x: clip;
   }
   .recharts-cartesian-axis-tick-value {
     fill: var(--muted-foreground);
   }
   html {
     @apply font-sans;
+    overflow-x: clip;
   }
 }

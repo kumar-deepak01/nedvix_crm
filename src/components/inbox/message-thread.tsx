@@ -24,6 +24,8 @@ import {
   Check,
   Clock,
   ArrowLeft,
+  Info,
+  MoreVertical,
   RefreshCw,
   PanelRightOpen,
   PanelRightClose,
@@ -128,6 +130,7 @@ interface MessageThreadProps {
    */
   contactPanelOpen?: boolean;
   onToggleContactPanel?: () => void;
+  onOpenMobileContact?: () => void;
   hasAccessToken?: boolean;
 }
 
@@ -188,6 +191,7 @@ export function MessageThread({
   onRefresh,
   contactPanelOpen,
   onToggleContactPanel,
+  onOpenMobileContact,
   hasAccessToken = true,
 }: MessageThreadProps) {
   const t = useTranslations("Inbox.messageThread");
@@ -1033,7 +1037,13 @@ export function MessageThread({
           <div className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-muted text-sm font-medium text-foreground">
             {displayName.charAt(0).toUpperCase()}
           </div>
-          <div className="min-w-0">
+          <div
+            onClick={() => onOpenMobileContact?.()}
+            className={cn(
+              "min-w-0",
+              onOpenMobileContact && "cursor-pointer lg:cursor-default",
+            )}
+          >
             <div className="flex items-center gap-1.5">
               <h2 className="truncate text-sm font-semibold text-foreground">{displayName}</h2>
               <AssignedAgentBadge name={currentAssignee?.full_name} />
@@ -1056,7 +1066,90 @@ export function MessageThread({
           </Badge>
         </div>
 
-        <div className="flex items-center gap-2">
+        {/* Mobile compact actions: Contact Info + Overflow Menu */}
+        <div className="flex items-center gap-1 sm:hidden">
+          {onOpenMobileContact && (
+            <button
+              type="button"
+              onClick={onOpenMobileContact}
+              aria-label="Contact details"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <Info className="h-4 w-4" />
+            </button>
+          )}
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              aria-label="Conversation actions"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <MoreVertical className="h-4 w-4" />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56 border-border bg-popover">
+              <div className="px-2 py-1.5 text-[11px] text-muted-foreground flex items-center gap-1.5">
+                <Clock className="h-3 w-3 shrink-0" />
+                <span>{sessionInfo.remaining}</span>
+              </div>
+              <DropdownMenuSeparator className="bg-border" />
+              {STATUS_OPTIONS.map((opt) => (
+                <DropdownMenuItem
+                  key={`m-st-${opt.value}`}
+                  onClick={() => handleStatusChange(opt.value)}
+                  className={cn("text-sm flex items-center justify-between", opt.color)}
+                >
+                  <span>{t(`status${opt.label}`)}</span>
+                  {conversation.status === opt.value && <Check className="h-3.5 w-3.5" />}
+                </DropdownMenuItem>
+              ))}
+              {canManageMembers && profiles.length > 0 && (
+                <>
+                  <DropdownMenuSeparator className="bg-border" />
+                  <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    {t("assign")}
+                  </div>
+                  {profiles.map((p) => {
+                    const isSelected = p.user_id === assignedAgentId;
+                    return (
+                      <DropdownMenuItem
+                        key={`m-as-${p.id}`}
+                        onClick={() => handleAssignChange(p.user_id)}
+                        className={cn(
+                          "text-sm flex items-center justify-between",
+                          isSelected ? "text-primary" : "text-popover-foreground",
+                        )}
+                      >
+                        <span className="truncate">
+                          {p.full_name}
+                          {p.user_id === user?.id ? t("me") : ""}
+                        </span>
+                        {isSelected && <Check className="h-3.5 w-3.5 shrink-0" />}
+                      </DropdownMenuItem>
+                    );
+                  })}
+                  {assignedAgentId && (
+                    <DropdownMenuItem
+                      onClick={() => handleAssignChange(null)}
+                      className="text-sm text-muted-foreground"
+                    >
+                      {t("unassign")}
+                    </DropdownMenuItem>
+                  )}
+                </>
+              )}
+              {onRefresh && (
+                <>
+                  <DropdownMenuSeparator className="bg-border" />
+                  <DropdownMenuItem onClick={handleRefreshClick} className="text-sm">
+                    <RefreshCw className="mr-2 h-3.5 w-3.5" />
+                    {t("refresh")}
+                  </DropdownMenuItem>
+                </>
+              )}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        <div className="hidden sm:flex items-center gap-2">
           {/* Contact-panel toggle — desktop only. The contact sidebar
               eats a chunk of horizontal width that crowds the thread on
               smaller laptops; this lets agents reclaim it when they just
@@ -1201,7 +1294,7 @@ export function MessageThread({
       </div>
 
       {/* Messages Area */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-4">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4">
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />

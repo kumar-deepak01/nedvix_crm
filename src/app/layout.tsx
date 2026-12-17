@@ -83,6 +83,10 @@ const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
   themeColor: "#F59E0B",
   colorScheme: "light dark",
 };
