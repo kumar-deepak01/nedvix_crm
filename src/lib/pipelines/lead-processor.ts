@@ -282,8 +282,27 @@ export async function processInboundLeadIntelligence(
         .filter((id): id is string => Boolean(id)),
     )
 
+    // Bounded multi-message context only when at least one active AND rule exists
+    let recentCustomerMessages: string[] | undefined
+    if (args.conversationId && rules.some((r) => r.condition_logic === 'AND')) {
+      const { data: recentMsgs } = await admin
+        .from('messages')
+        .select('content')
+        .eq('conversation_id', args.conversationId)
+        .eq('sender_type', 'customer')
+        .order('created_at', { ascending: false })
+        .limit(3)
+      if (Array.isArray(recentMsgs) && recentMsgs.length > 0) {
+        recentCustomerMessages = recentMsgs
+          .map((m: { content?: string | null }) => m.content ?? '')
+          .filter(Boolean)
+          .reverse()
+      }
+    }
+
     const evalRes = evaluateClassificationRules({
       messageText: args.messageText,
+      recentCustomerMessages,
       triggerEvent: isNewDeal ? 'new_enquiry' : 'customer_message',
       currentTemperature: deal.lead_temperature ?? 'unclassified',
       currentScore: deal.lead_score ?? null,

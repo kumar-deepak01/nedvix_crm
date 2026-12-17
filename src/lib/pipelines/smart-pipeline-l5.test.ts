@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { PipelineStage } from '@/types'
@@ -264,8 +266,9 @@ describe('Smart Pipeline L5 — Optional Hybrid & Full AI Classification', () =>
                     order: () => ({
                       limit: async () => ({
                         data: [
-                          { direction: 'inbound', content: 'Send me pricing details', created_at: '2026-06-15T09:55:00Z' },
+                          { sender_type: 'customer', content: 'Send me pricing details', created_at: '2026-06-15T09:55:00Z' },
                         ],
+                        error: null,
                       }),
                     }),
                   }),
@@ -350,5 +353,46 @@ describe('Smart Pipeline L5 — Optional Hybrid & Full AI Classification', () =>
     expect(staleRes.status).toBe('skipped')
     expect(staleRes.reason).toBe('stale_ai_result_discarded')
     expect(dealUpdates).toHaveLength(0)
+
+    // 4. Schema compatibility & failed message query never sends empty transcript
+    const aiSrc = readFileSync(
+      path.join(process.cwd(), 'src/lib/pipelines/ai-classifier.ts'),
+      'utf8',
+    )
+    expect(aiSrc).toContain('conversations!inner(account_id)')
+    expect(aiSrc).toContain("sender_type === 'customer'")
+    expect(aiSrc).not.toContain(".select('direction,")
+
+    const errDb = baseDb(true, false)
+    const origFrom = errDb.from
+    errDb.from = vi.fn((table: string) => {
+      if (table === 'messages') {
+        return {
+          select: () => ({
+            eq: () => ({
+              eq: () => ({
+                order: () => ({
+                  limit: async () => ({
+                    data: null,
+                    error: { message: 'column does not exist' },
+                  }),
+                }),
+              }),
+            }),
+          }),
+        }
+      }
+      return origFrom(table)
+    }) as unknown as SupabaseClient['from']
+
+    mockGenerateReply.mockClear()
+    const failRes = await runAiLeadClassificationForDeal(errDb, {
+      accountId: 'acc-1',
+      dealId: 'deal-1',
+      mode: 'manual',
+    })
+    expect(failRes.status).toBe('failed')
+    expect(failRes.reason).toBe('message_context_query_failed')
+    expect(mockGenerateReply).not.toHaveBeenCalled()
   })
 })

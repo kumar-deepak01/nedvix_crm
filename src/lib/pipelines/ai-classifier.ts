@@ -359,24 +359,41 @@ export async function runAiLeadClassificationForDeal(
       .order('position', { ascending: true }),
     db
       .from('messages')
-      .select('direction, content, created_at')
-      .eq('account_id', args.accountId)
+      .select('sender_type, content, created_at, conversations!inner(account_id)')
+      .eq('conversations.account_id', args.accountId)
       .eq('conversation_id', deal.conversation_id)
       .order('created_at', { ascending: false })
       .limit(maxMsgs),
   ])
 
+  if (msgsRes.error) {
+    await db
+      .from('deals')
+      .update({ ai_analysis_status: 'failed' })
+      .eq('id', deal.id)
+      .eq('account_id', args.accountId)
+    await db
+      .from('lead_ai_analysis_windows')
+      .update({
+        status: 'failed',
+        last_error: msgsRes.error.message ?? 'message_context_query_failed',
+      })
+      .eq('account_id', args.accountId)
+      .eq('deal_id', deal.id)
+    return { status: 'failed', reason: 'message_context_query_failed' }
+  }
+
   const stages = (stagesRes.data ?? []) as PipelineStage[]
   const orderedMsgs = [...(msgsRes.data ?? [])].reverse() as Array<{
-    direction: string
+    sender_type: string
     content: string | null
     created_at: string
   }>
 
   const eligibleCustomerMsgs = orderedMsgs.filter(
-    (m) => m.direction === 'inbound' && m.content && !isSimpleGreetingOrAck(m.content),
+    (m) => m.sender_type === 'customer' && m.content && !isSimpleGreetingOrAck(m.content),
   )
-  if (args.mode === 'auto' && eligibleCustomerMsgs.length === 0) {
+  if (eligibleCustomerMsgs.length === 0) {
     await db
       .from('lead_ai_analysis_windows')
       .update({ status: 'completed', pending_message_ids: [] })
@@ -392,7 +409,7 @@ export async function runAiLeadClassificationForDeal(
 
   const transcript = orderedMsgs
     .map((m) => {
-      const role = m.direction === 'inbound' ? 'CUSTOMER' : 'AGENT_OR_BOT'
+      const role = m.sender_type === 'customer' ? 'CUSTOMER' : 'AGENT_OR_BOT'
       const text = (m.content ?? '').slice(0, 500)
       return `[${m.created_at}] ${role}: ${text}`
     })

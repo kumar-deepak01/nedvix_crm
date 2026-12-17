@@ -29,6 +29,44 @@ function escapeRegex(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+function isWithinOneTypo(a: string, b: string): boolean {
+  if (a === b) return true
+  if (Math.abs(a.length - b.length) > 1) return false
+  if (a[0] !== b[0]) return false
+
+  let i = 0
+  let j = 0
+  let diffs = 0
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i += 1
+      j += 1
+      continue
+    }
+    diffs += 1
+    if (diffs > 1) return false
+    // Adjacent transposition check
+    if (
+      i + 1 < a.length &&
+      j + 1 < b.length &&
+      a[i] === b[j + 1] &&
+      a[i + 1] === b[j]
+    ) {
+      i += 2
+      j += 2
+      continue
+    }
+    if (a.length > b.length) i += 1
+    else if (b.length > a.length) j += 1
+    else {
+      i += 1
+      j += 1
+    }
+  }
+  if (i < a.length || j < b.length) diffs += 1
+  return diffs <= 1
+}
+
 export function textContainsTerm(
   normalizedText: string,
   rawTerm: string,
@@ -37,13 +75,25 @@ export function textContainsTerm(
   const term = normalizeRuleText(rawTerm)
   if (!term) return false
   if (!wholeWord) {
-    return normalizedText.includes(term)
+    if (normalizedText.includes(term)) return true
+  } else {
+    const re = new RegExp(
+      `(?:^|[^\\p{L}\\p{N}_])${escapeRegex(term)}(?:$|[^\\p{L}\\p{N}_])`,
+      'u',
+    )
+    if (re.test(normalizedText)) return true
   }
-  const re = new RegExp(
-    `(?:^|[^\\p{L}\\p{N}_])${escapeRegex(term)}(?:$|[^\\p{L}\\p{N}_])`,
-    'u',
-  )
-  return re.test(normalizedText)
+
+  // Controlled single-typo tolerance for single Latin words >= 5 chars
+  if (/^[a-z]{5,}$/.test(term)) {
+    const words = normalizedText.split(/[^\p{L}\p{N}_]+/u)
+    for (const w of words) {
+      if (w.length >= 4 && isWithinOneTypo(term, w)) {
+        return true
+      }
+    }
+  }
+  return false
 }
 
 export function hasNegatedPositiveIntent(
@@ -60,6 +110,7 @@ export function hasNegatedPositiveIntent(
 
 export interface EvaluationInput {
   messageText: string
+  recentCustomerMessages?: string[]
   triggerEvent?: LeadRuleTriggerEvent
   flowId?: string | null
   nodeKey?: string | null
@@ -108,6 +159,12 @@ export function evaluateClassificationRules(
   input: EvaluationInput,
 ): EvaluationResult {
   const normalizedText = normalizeRuleText(input.messageText || '')
+  const contextText =
+    input.recentCustomerMessages && input.recentCustomerMessages.length > 0
+      ? normalizeRuleText(
+          [...input.recentCustomerMessages, input.messageText || ''].join(' '),
+        )
+      : normalizedText
   const trigger = input.triggerEvent ?? 'customer_message'
   const stageMap = new Map(input.stages.map((s) => [s.id, s]))
 
@@ -149,10 +206,12 @@ export function evaluateClassificationRules(
 
     // 2. Evaluate text + context conditions using AND / OR
     const checks: Array<{ ok: boolean; matchedTerm?: string; label: string }> = []
+    const searchTarget =
+      rule.condition_logic === 'AND' ? contextText : normalizedText
 
     const keywords = [...(cond.keywords ?? []), ...(cond.spelling_variations ?? [])]
     if (keywords.length > 0) {
-      const hit = keywords.find((kw) => textContainsTerm(normalizedText, kw, wholeWord))
+      const hit = keywords.find((kw) => textContainsTerm(searchTarget, kw, wholeWord))
       checks.push({ ok: Boolean(hit), matchedTerm: hit, label: 'keywords' })
     }
 

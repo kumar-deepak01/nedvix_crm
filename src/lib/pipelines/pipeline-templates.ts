@@ -71,7 +71,8 @@ export const PIPELINE_TEMPLATES: PipelineTemplateDef[] = [
         excluded_keywords: ['cancel', 'not interested', 'nahi chahiye'],
         set_temperature: 'hot',
         score_delta: 25,
-        target_stage_name: 'Demo Booked',
+        // Demo interest qualifies the lead; Demo Booked requires a verified booking event
+        target_stage_name: 'Qualified Lead',
         priority: 10,
         followup: {
           title: 'Call student to confirm demo slot',
@@ -80,6 +81,31 @@ export const PIPELINE_TEMPLATES: PipelineTemplateDef[] = [
         },
         notify_assigned_agent: true,
         notify_admins: true,
+      },
+      {
+        name: 'Demo Appointment Booked',
+        trigger_event: 'appointment_created',
+        keywords: [],
+        set_temperature: 'hot',
+        score_delta: 15,
+        target_stage_name: 'Demo Booked',
+        priority: 12,
+        notify_assigned_agent: true,
+      },
+      {
+        name: 'Demo Attended',
+        trigger_event: 'appointment_completed',
+        keywords: [],
+        set_temperature: 'hot',
+        score_delta: 20,
+        target_stage_name: 'Demo Attended',
+        priority: 14,
+        followup: {
+          title: 'Follow up for admission decision after demo',
+          delay_minutes: 120,
+          priority: 'high',
+        },
+        notify_assigned_agent: true,
       },
       {
         name: 'Fees & Course Details Enquiry',

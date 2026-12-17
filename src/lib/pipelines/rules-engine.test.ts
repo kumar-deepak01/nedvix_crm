@@ -180,6 +180,65 @@ describe('Deterministic Rule-Based Classification Engine (L2)', () => {
     // Must never auto-move to is_won stage from keyword rules
     expect(res.proposedStageId).toBe('st-hot')
   })
+
+  it('handles controlled spelling variations/typos and multi-message AND context', () => {
+    const typoRule = makeRule({
+      id: 'rule-typo',
+      conditions: { keywords: ['admission', 'pricing'], whole_word: true },
+      actions: { set_temperature: 'warm', score_delta: 15 },
+    })
+    const typoRes = evaluateClassificationRules({
+      messageText: 'Need admisson details please',
+      currentTemperature: 'unclassified',
+      currentScore: null,
+      currentStageId: 'st-new',
+      stages: STAGES,
+      rules: [typoRule],
+    })
+    expect(typoRes.resultingTemperature).toBe('warm')
+    expect(typoRes.resultingScore).toBe(15)
+
+    const multiMsgAndRule = makeRule({
+      id: 'rule-multi',
+      condition_logic: 'AND',
+      conditions: { keywords: ['coaching'], exact_phrases: ['fees'] },
+      actions: { set_temperature: 'hot', score_delta: 25 },
+    })
+    const multiRes = evaluateClassificationRules({
+      messageText: 'what are the fees',
+      recentCustomerMessages: ['I want JEE coaching for 2027'],
+      currentTemperature: 'warm',
+      currentScore: 15,
+      currentStageId: 'st-new',
+      stages: STAGES,
+      rules: [multiMsgAndRule],
+    })
+    expect(multiRes.resultingTemperature).toBe('hot')
+    expect(multiRes.resultingScore).toBe(40)
+  })
+
+  it('evaluates 20 rules deterministically in under 15ms', () => {
+    const manyRules = Array.from({ length: 20 }, (_, i) =>
+      makeRule({
+        id: `r-${i}`,
+        priority: i + 1,
+        conditions: { keywords: [`keyword${i}`, 'demo', 'admission'] },
+        actions: { set_temperature: 'hot', score_delta: 10 },
+      }),
+    )
+    const start = performance.now()
+    const res = evaluateClassificationRules({
+      messageText: 'Hello, I want admisson and demo details',
+      currentTemperature: 'unclassified',
+      currentScore: 0,
+      currentStageId: 'st-new',
+      stages: STAGES,
+      rules: manyRules,
+    })
+    const elapsedMs = performance.now() - start
+    expect(res.matchedRules).toHaveLength(1)
+    expect(elapsedMs).toBeLessThan(15)
+  })
 })
 
 describe('073_smart_pipeline_l2 migration', () => {
