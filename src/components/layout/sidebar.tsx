@@ -114,15 +114,21 @@ interface SidebarProps {
   /** Controlled on mobile by the Header's hamburger button. Ignored on lg+. */
   open?: boolean;
   onClose?: () => void;
+  /** Passed from DashboardShell so only one Realtime subscription is active. */
+  totalUnread?: number;
 }
 
 import { useTranslations } from "next-intl";
 
-export function Sidebar({ open = false, onClose }: SidebarProps) {
+export function Sidebar({ open = false, onClose, totalUnread: totalUnreadProp }: SidebarProps) {
   const t = useTranslations("Sidebar");
   const pathname = usePathname();
   const { profile, profileLoading, account, accountRole, signOut, lockedModules } = useAuth();
-  const totalUnread = useTotalUnread();
+  const ownTotalUnread = useTotalUnread({
+    enabled: totalUnreadProp === undefined,
+    accountId: account?.id ?? null,
+  });
+  const totalUnread = totalUnreadProp ?? ownTotalUnread;
   const unreadNotifications = useUnreadNotifications();
   // Only surface the account-name strip when it actually carries
   // information. A solo user's personal account is named after them

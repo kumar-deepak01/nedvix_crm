@@ -13,11 +13,11 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useAuth } from "@/hooks/use-auth";
-import { useTotalUnread } from "@/hooks/use-total-unread";
 import { getModuleForPathname } from "@/lib/platform/modules";
 
 interface MobileBottomNavProps {
   onOpenMore: () => void;
+  totalUnread: number;
   hidden?: boolean;
 }
 
@@ -30,12 +30,12 @@ const PRIMARY_ITEMS = [
 
 export function MobileBottomNav({
   onOpenMore,
+  totalUnread,
   hidden = false,
 }: MobileBottomNavProps) {
   const pathname = usePathname();
   const t = useTranslations("Sidebar");
   const { lockedModules } = useAuth();
-  const totalUnread = useTotalUnread();
 
   if (hidden) return null;
 

@@ -216,10 +216,10 @@ export function SuperAdminShell({
   );
 
   return (
-    <div className="flex min-h-[100dvh] bg-background text-foreground">
+    <div className="flex min-h-screen bg-background text-foreground">
       {/* Desktop Sidebar */}
       <aside className="hidden w-64 shrink-0 border-r border-border lg:block">
-        <div className="sticky top-0 h-[100dvh]">{sidebarContent}</div>
+        <div className="sticky top-0 h-screen">{sidebarContent}</div>
       </aside>
 
       {/* Mobile Drawer */}
@@ -262,7 +262,7 @@ export function SuperAdminShell({
           </div>
         </header>
 
-        <main className="min-w-0 flex-1 overflow-x-hidden p-4 sm:p-6 lg:p-8">{children}</main>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
       </div>
     </div>
   );

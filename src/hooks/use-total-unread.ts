@@ -13,12 +13,22 @@ import { applyUnreadChange, type UnreadChange } from "@/lib/inbox/unread-set";
  * Lives on its own realtime channel (distinct from the inbox page's
  * "inbox-realtime") so both can coexist without sharing state.
  */
-export function useTotalUnread(): number {
+export function useTotalUnread(options?: {
+  enabled?: boolean;
+  accountId?: string | null;
+}): number {
+  const enabled = options?.enabled !== false;
+  const accountId = options?.accountId ?? null;
   const [total, setTotal] = useState(0);
 
   const unreadIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
+    unreadIdsRef.current.clear();
+    if (!enabled) {
+      return;
+    }
+
     const supabase = createClient();
     let cancelled = false;
 
@@ -40,12 +50,17 @@ export function useTotalUnread(): number {
       }
       if (cancelled) return;
       const unreadIds = unreadIdsRef.current;
+      unreadIds.clear();
       for (const row of rows) unreadIds.add(row.id);
       setTotal(unreadIds.size);
     })();
 
+    const channelName = accountId
+      ? `total-unread-realtime:${accountId}`
+      : "total-unread-realtime";
+
     const channel = supabase
-      .channel("total-unread-realtime")
+      .channel(channelName)
       .on(
         "postgres_changes",
         { event: "*", schema: "public", table: "conversations" },
@@ -61,7 +76,7 @@ export function useTotalUnread(): number {
       cancelled = true;
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [enabled, accountId]);
 
-  return total;
+  return enabled ? total : 0;
 }

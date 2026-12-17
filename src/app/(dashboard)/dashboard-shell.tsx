@@ -7,6 +7,7 @@ import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Header } from "@/components/layout/header";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
+import { useTotalUnread } from "@/hooks/use-total-unread";
 import { AccountAccessAlert } from "@/components/layout/account-access-alert";
 import { PresenceHeartbeat } from "@/components/presence/presence-heartbeat";
 import { BrowserNotificationsListener } from "@/components/notifications/browser-notifications-listener";
@@ -38,6 +39,10 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const closeSidebar = useCallback(() => setSidebarOpen(false), []);
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const totalUnread = useTotalUnread({
+    enabled: Boolean(user && !accountRestriction),
+    accountId: account?.id ?? null,
+  });
 
   useEffect(() => {
     const onMobileChat = (e: Event) => {
@@ -92,7 +97,7 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
           Your profile). Headless — renders nothing. */}
       <BrowserNotificationsListener />
       <AssignmentToastListener />
-      <Sidebar open={sidebarOpen} onClose={closeSidebar} />
+      <Sidebar open={sidebarOpen} onClose={closeSidebar} totalUnread={totalUnread} />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <div className={isFullscreenMobileChat ? "hidden lg:block" : undefined}>
           <Header onOpenSidebar={() => setSidebarOpen(true)} />
@@ -117,6 +122,7 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
         </main>
         <MobileBottomNav
           onOpenMore={() => setSidebarOpen(true)}
+          totalUnread={totalUnread}
           hidden={isFullscreenMobileChat}
         />
       </div>
