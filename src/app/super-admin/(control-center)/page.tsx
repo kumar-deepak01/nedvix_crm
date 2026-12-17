@@ -14,6 +14,10 @@ import {
   Users,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import {
+  OverviewResourceCards,
+  type OverviewSupabaseResources,
+} from "@/components/super-admin/overview-resource-cards";
 import { formatBytes } from "@/lib/platform/resource-monitoring";
 
 interface OverviewResponse {
@@ -45,6 +49,7 @@ interface OverviewResponse {
       name: string;
       totalTrackedBytes: number;
     }>;
+    supabaseResources?: OverviewSupabaseResources;
   };
   recentOrganizations: Array<{
     id: string;
@@ -228,18 +233,11 @@ export default function SuperAdminOverviewPage() {
         ))}
       </div>
 
-      {/* Unavailable Metrics Notice (No Fabricated Data) */}
-      <div className="rounded-xl border border-border bg-card-2 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-            Metrics Planned in Phase SA5
-          </p>
-        </div>
-        <div className="mt-2 grid grid-cols-1 gap-2 text-xs text-muted-foreground sm:grid-cols-2">
-          <div>• Organization DB Storage &amp; Attributed Media — Planned in SA5</div>
-          <div>• Project-level Supabase &amp; Vercel Infrastructure — Planned in SA5</div>
-        </div>
-      </div>
+      {/* Lightweight Daily Supabase Resource Usage (Cached Snapshot) */}
+      <OverviewResourceCards
+        resources={data.resourceSummary?.supabaseResources}
+        onRefreshed={load}
+      />
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Recently Created Organizations */}

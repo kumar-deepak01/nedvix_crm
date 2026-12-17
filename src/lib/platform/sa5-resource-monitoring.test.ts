@@ -42,6 +42,7 @@ import { POST as postMeasure } from "@/app/api/super-admin/usage/measure/route";
 import { GET as getExport } from "@/app/api/super-admin/usage/export/route";
 import { PATCH as patchConfig } from "@/app/api/super-admin/monitoring-config/route";
 import { GET as getCron } from "@/app/api/super-admin/usage/cron/route";
+import { GET as getOverview } from "@/app/api/super-admin/overview/route";
 
 describe("SA5 Resource Monitoring & Security", () => {
   beforeEach(() => {
@@ -244,5 +245,159 @@ describe("SA5 Resource Monitoring & Security", () => {
       "utf8",
     );
     expect(rollback).toContain("DROP TABLE IF EXISTS public.organization_usage_snapshots");
+  });
+
+  it("GET /api/super-admin/overview returns cached Supabase resource metrics without triggering RPC measurement", async () => {
+    mockRequirePlatformAdmin.mockResolvedValue({
+      userId: "11111111-1111-4111-8111-111111111111",
+      email: "owner@nedvixventures.online",
+      role: "owner",
+      mfaVerified: true,
+      lastSignInAt: new Date().toISOString(),
+    });
+    mockEnforceRateLimit.mockResolvedValue(undefined);
+    process.env.SUPABASE_DB_QUOTA_BYTES = String(500 * 1024 * 1024);
+    process.env.SUPABASE_STORAGE_QUOTA_BYTES = String(1024 * 1024 * 1024);
+
+    mockAdminFrom.mockImplementation((table: string) => {
+      if (table === "accounts") {
+        return {
+          select: () => ({
+            data: [{ id: "acc-1", name: "Org 1", status: "active", expires_at: null }],
+            error: null,
+            order: () => ({
+              limit: async () => ({ data: [], error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === "profiles") {
+        return {
+          select: (_cols: string, opts?: { count?: string; head?: boolean }) =>
+            opts?.head
+              ? Promise.resolve({ count: 3, error: null })
+              : { in: async () => ({ data: [], error: null }) },
+        };
+      }
+      if (table === "platform_admins") {
+        return {
+          select: async () => ({
+            data: [{ user_id: "11111111-1111-4111-8111-111111111111", role: "owner", is_active: true }],
+            error: null,
+          }),
+        };
+      }
+      if (table === "platform_audit_logs") {
+        return {
+          select: () => ({
+            order: () => ({
+              limit: async () => ({ data: [], error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === "platform_infrastructure_snapshots") {
+        return {
+          select: () => ({
+            in: () => ({
+              order: () => ({
+                limit: () => ({
+                  maybeSingle: async () => ({
+                    data: {
+                      measured_at: "2026-12-17T02:00:00Z",
+                      total_estimated_tenant_db_bytes: 12_000_000,
+                      total_attributed_media_bytes: 50_000_000,
+                      unattributed_media_bytes: 5_000_000,
+                      postgres_database_bytes: 100_000_000,
+                      supabase_metrics: {
+                        ramUtilization: {
+                          status: "unavailable",
+                          value: null,
+                          limit: null,
+                          unit: "percent",
+                          scope: "project",
+                          note: "Unavailable on current plan",
+                        },
+                      },
+                      measurement_status: "complete",
+                    },
+                    error: null,
+                  }),
+                }),
+              }),
+            }),
+          }),
+        };
+      }
+      if (table === "organization_usage_snapshots") {
+        return {
+          select: () => ({
+            order: () => ({
+              limit: async () => ({ data: [], error: null }),
+            }),
+          }),
+        };
+      }
+      if (table === "platform_monitoring_config") {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  measurement_frequency: "daily",
+                  warning_threshold_pct: 70,
+                  elevated_threshold_pct: 85,
+                  critical_threshold_pct: 95,
+                  last_success_at: "2026-12-17T02:00:00Z",
+                  last_failure_at: null,
+                  last_error: null,
+                },
+                error: null,
+              }),
+            }),
+          }),
+        };
+      }
+      return {};
+    });
+
+    const res = await getOverview();
+    expect(res.status).toBe(200);
+    expect(mockAdminRpc).not.toHaveBeenCalled();
+
+    const body = await res.json();
+    const sr = body.resourceSummary.supabaseResources;
+    expect(sr.measurementFrequency).toBe("daily");
+    expect(sr.lastSuccessAt).toBe("2026-12-17T02:00:00Z");
+    expect(sr.database).toMatchObject({
+      available: true,
+      usedBytes: 100_000_000,
+      limitBytes: 500 * 1024 * 1024,
+    });
+    expect(sr.fileStorage).toMatchObject({
+      available: true,
+      usedBytes: 55_000_000,
+      limitBytes: 1024 * 1024 * 1024,
+    });
+    expect(sr.ram.available).toBe(false);
+    expect(sr.ram.usedBytes).toBeNull();
+    expect(sr.physicalDisk.available).toBe(false);
+    expect(sr.physicalDisk.usedBytes).toBeNull();
+  });
+
+  it("Overview resource cards do not use polling, timers, or Realtime subscriptions", () => {
+    const cardsSrc = readFileSync(
+      resolve(process.cwd(), "src/components/super-admin/overview-resource-cards.tsx"),
+      "utf8",
+    );
+    const overviewSrc = readFileSync(
+      resolve(process.cwd(), "src/app/super-admin/(control-center)/page.tsx"),
+      "utf8",
+    );
+    expect(cardsSrc).not.toContain("setInterval");
+    expect(cardsSrc).not.toContain(".channel(");
+    expect(overviewSrc).not.toContain("setInterval");
+    expect(overviewSrc).not.toContain(".channel(");
+    expect(overviewSrc).not.toContain("Metrics Planned in Phase SA5");
   });
 });

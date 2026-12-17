@@ -6,6 +6,13 @@ import {
   requirePlatformAdmin,
 } from "@/lib/platform/admin-auth";
 
+function parsePositiveEnvBytes(envName: string): number | null {
+  const raw = process.env[envName];
+  if (!raw) return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+}
+
 export const dynamic = "force-dynamic";
 
 export async function GET() {
@@ -114,12 +121,13 @@ export async function GET() {
     const totalOrganizations = allAccounts.length;
 
     // Cached SA5 resource summary (never scans live tables; handles pre-080 gracefully)
-    const [infraRes, orgSnapsRes] = await Promise.all([
+    const [infraRes, orgSnapsRes, monitoringCfgRes] = await Promise.all([
       admin
         .from("platform_infrastructure_snapshots")
         .select(
-          "measured_at, total_estimated_tenant_db_bytes, total_attributed_media_bytes, postgres_database_bytes, measurement_status",
+          "measured_at, total_estimated_tenant_db_bytes, total_attributed_media_bytes, unattributed_media_bytes, postgres_database_bytes, supabase_metrics, measurement_status",
         )
+        .in("measurement_status", ["complete", "partial"])
         .order("snapshot_date", { ascending: false })
         .limit(1)
         .maybeSingle(),
@@ -130,6 +138,13 @@ export async function GET() {
         )
         .order("snapshot_date", { ascending: false })
         .limit(200),
+      admin
+        .from("platform_monitoring_config")
+        .select(
+          "measurement_frequency, warning_threshold_pct, elevated_threshold_pct, critical_threshold_pct, last_success_at, last_failure_at, last_error",
+        )
+        .eq("id", 1)
+        .maybeSingle(),
     ]);
 
     const nameById = new Map<string, string>();
@@ -151,6 +166,42 @@ export async function GET() {
         name: string;
         totalTrackedBytes: number;
       }>;
+      supabaseResources?: {
+        measurementFrequency: string;
+        lastSuccessAt: string | null;
+        lastFailureAt: string | null;
+        lastError: string | null;
+        thresholds: {
+          warningPct: number;
+          elevatedPct: number;
+          criticalPct: number;
+        };
+        database: {
+          available: boolean;
+          usedBytes: number | null;
+          limitBytes: number | null;
+          note: string;
+        };
+        fileStorage: {
+          available: boolean;
+          usedBytes: number | null;
+          limitBytes: number | null;
+          note: string;
+        };
+        ram: {
+          available: boolean;
+          usedBytes: number | null;
+          usedPct: number | null;
+          limitBytes: number | null;
+          note: string;
+        };
+        physicalDisk: {
+          available: boolean;
+          usedBytes: number | null;
+          limitBytes: number | null;
+          note: string;
+        };
+      };
     } = {
       available: false,
       measuredAt: null,
@@ -193,9 +244,42 @@ export async function GET() {
       topList.sort((a, b) => b.totalTrackedBytes - a.totalTrackedBytes);
 
       const infra = infraRes.data;
+      const cfg = !monitoringCfgRes.error ? monitoringCfgRes.data : null;
+      const dbUsedBytes =
+        infra?.postgres_database_bytes !== null &&
+        infra?.postgres_database_bytes !== undefined
+          ? Number(infra.postgres_database_bytes)
+          : null;
+      const storageUsedBytes = infra
+        ? Number(infra.total_attributed_media_bytes ?? 0) +
+          Number(infra.unattributed_media_bytes ?? 0)
+        : null;
+      const supaJson = (infra?.supabase_metrics ?? null) as {
+        ramUtilization?: {
+          status?: string;
+          value?: number | null;
+          limit?: number | null;
+          unit?: string;
+          note?: string;
+        };
+      } | null;
+      const ramMetric = supaJson?.ramUtilization;
+      const ramAvailable =
+        ramMetric?.status === "ok" &&
+        typeof ramMetric.value === "number" &&
+        Number.isFinite(ramMetric.value);
+
+      const dbLimitBytes = parsePositiveEnvBytes("SUPABASE_DB_QUOTA_BYTES");
+      const storageLimitBytes = parsePositiveEnvBytes("SUPABASE_STORAGE_QUOTA_BYTES");
+      const ramLimitBytes = parsePositiveEnvBytes("SUPABASE_RAM_QUOTA_BYTES");
+      const diskLimitBytes = parsePositiveEnvBytes("SUPABASE_DISK_QUOTA_BYTES");
+
       resourceSummary = {
         available: true,
-        measuredAt: (infra?.measured_at as string | null) ?? null,
+        measuredAt:
+          (infra?.measured_at as string | null) ??
+          (cfg?.last_success_at as string | null) ??
+          null,
         measurementStatus: (infra?.measurement_status as string | null) ?? "not_measured",
         totalEstimatedDbBytes: infra
           ? Number(infra.total_estimated_tenant_db_bytes ?? estDb)
@@ -203,14 +287,68 @@ export async function GET() {
         totalAttributedMediaBytes: infra
           ? Number(infra.total_attributed_media_bytes ?? attrMedia)
           : attrMedia,
-        postgresDatabaseBytes:
-          infra?.postgres_database_bytes !== null &&
-          infra?.postgres_database_bytes !== undefined
-            ? Number(infra.postgres_database_bytes)
-            : null,
+        postgresDatabaseBytes: dbUsedBytes,
         totalTrackedMessages: msgs,
         totalAiRequests: aiReqs,
         topOrganizations: topList.slice(0, 4),
+        supabaseResources: {
+          measurementFrequency:
+            (cfg?.measurement_frequency as string | null) ?? "daily",
+          lastSuccessAt:
+            (infra?.measured_at as string | null) ??
+            (cfg?.last_success_at as string | null) ??
+            null,
+          lastFailureAt: (cfg?.last_failure_at as string | null) ?? null,
+          lastError: (cfg?.last_error as string | null) ?? null,
+          thresholds: {
+            warningPct: Number(cfg?.warning_threshold_pct ?? 70),
+            elevatedPct: Number(cfg?.elevated_threshold_pct ?? 85),
+            criticalPct: Number(cfg?.critical_threshold_pct ?? 95),
+          },
+          database: {
+            available: dbUsedBytes !== null,
+            usedBytes: dbUsedBytes,
+            limitBytes: dbLimitBytes,
+            note:
+              dbUsedBytes !== null
+                ? "Measured via pg_database_size(current_database())"
+                : "Not yet measured. Click Refresh Usage or wait for the daily job.",
+          },
+          fileStorage: {
+            available: storageUsedBytes !== null,
+            usedBytes: storageUsedBytes,
+            limitBytes: storageLimitBytes,
+            note:
+              storageUsedBytes !== null
+                ? "Measured from Supabase Storage objects"
+                : "Not yet measured. Click Refresh Usage or wait for the daily job.",
+          },
+          ram: {
+            available: ramAvailable,
+            usedBytes:
+              ramAvailable && ramMetric?.unit === "bytes"
+                ? Number(ramMetric.value)
+                : null,
+            usedPct:
+              ramAvailable && ramMetric?.unit === "percent"
+                ? Number(ramMetric.value)
+                : null,
+            limitBytes:
+              ramAvailable && typeof ramMetric?.limit === "number"
+                ? Number(ramMetric.limit)
+                : ramLimitBytes,
+            note: ramAvailable
+              ? ramMetric?.note ?? "Measured via Supabase Management API"
+              : ramMetric?.note ??
+                "Unavailable on Supabase Free Plan (host RAM not exposed).",
+          },
+          physicalDisk: {
+            available: false,
+            usedBytes: null,
+            limitBytes: diskLimitBytes,
+            note: "Unavailable on Supabase Free Plan (host disk volume not exposed).",
+          },
+        },
       };
     }
 
