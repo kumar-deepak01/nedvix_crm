@@ -84,9 +84,26 @@ function LoginPageInner() {
     // back to /login — which looks like the page "just refreshing"
     // instead of signing in (issue #365). Mirrors the deliberate full
     // reload the invite-accept flow already uses in join/[token].
-    const destination = inviteToken
+    let destination = inviteToken
       ? `/join/${encodeURIComponent(inviteToken)}`
-      : "/dashboard";
+      : "/";
+    if (!inviteToken) {
+      try {
+        const res = await fetch("/api/auth/resolve-destination", {
+          cache: "no-store",
+        });
+        if (res.ok) {
+          const body = (await res.json().catch(() => null)) as {
+            destination?: string;
+          } | null;
+          if (body?.destination) {
+            destination = body.destination;
+          }
+        }
+      } catch {
+        // Fallback to "/" which server-resolves identity cleanly
+      }
+    }
     window.location.href = destination;
   };
 

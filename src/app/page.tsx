@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation'
+import { resolveServerIdentity } from '@/lib/platform/identity'
 
 export default async function RootPage({
   searchParams,
@@ -28,5 +29,6 @@ export default async function RootPage({
     redirect(`/auth/callback?${qs.toString()}`)
   }
 
-  redirect('/dashboard')
+  const identity = await resolveServerIdentity()
+  redirect(identity.defaultHomePath)
 }

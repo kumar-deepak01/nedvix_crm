@@ -31,19 +31,22 @@
 
 import { createClient } from '@/lib/supabase/server';
 import {
+  DEFAULT_NEXT_PATH,
   loginFailurePath,
   parseEmailLink,
   parseSupabaseError,
   relativeRedirect,
   safeNextPath,
 } from '@/lib/auth/callback';
+import { resolveServerIdentity } from '@/lib/platform/identity';
 
 // Session exchange is per-request by definition; never prerender.
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url);
-  const next = safeNextPath(searchParams.get('next'));
+  const rawNext = searchParams.get('next');
+  const next = safeNextPath(rawNext);
 
   const upstreamError = parseSupabaseError(searchParams);
   if (upstreamError) {
@@ -74,6 +77,15 @@ export async function GET(request: Request) {
       message: error.message,
     });
     return relativeRedirect(loginFailurePath('link_invalid', next));
+  }
+
+  if (!rawNext) {
+    try {
+      const identity = await resolveServerIdentity();
+      return relativeRedirect(identity.defaultHomePath || DEFAULT_NEXT_PATH);
+    } catch {
+      return relativeRedirect(next);
+    }
   }
 
   return relativeRedirect(next);

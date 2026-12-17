@@ -450,11 +450,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     ? "loading"
     : profileLoading
       ? "loading"
-      : !profile
+      : statusDetail
         ? "error"
-        : derived.accountId && derived.accountRole
-          ? "ready"
-          : "unlinked";
+        : !profile || !derived.accountId || !derived.accountRole
+          ? "unlinked"
+          : "ready";
 
   useEffect(() => {
     const accountId = derived.accountId;
