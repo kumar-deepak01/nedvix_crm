@@ -297,4 +297,47 @@ describe("Centralized Identity Resolution & Permanent Auth Routing", () => {
       "NEXT_REDIRECT:/auth/callback?token_hash=th-1&type=recovery&next=%2Freset-password",
     );
   });
+
+  it("never leaks hydrated organization or role state across sequential user resolutions", async () => {
+    mockGetUser.mockResolvedValueOnce({
+      data: {
+        user: {
+          id: "user-a",
+          email: "a@org1.test",
+          email_confirmed_at: "2026-01-01T00:00:00Z",
+        },
+      },
+      error: null,
+    });
+    setupDbMocks({
+      profileRow: { account_id: "org-1", account_role: "owner" },
+      accountRow: { status: "active", activated_at: null, expires_at: null },
+    });
+    const first = await resolveServerIdentity();
+    expect(first.userId).toBe("user-a");
+    expect(first.organization?.accountId).toBe("org-1");
+    expect(first.hydration?.account?.id).toBe("org-1");
+
+    mockGetUser.mockResolvedValueOnce({
+      data: {
+        user: {
+          id: "user-b",
+          email: "b@org2.test",
+          email_confirmed_at: "2026-01-01T00:00:00Z",
+        },
+      },
+      error: null,
+    });
+    setupDbMocks({
+      profileRow: { account_id: "org-2", account_role: "agent" },
+      accountRow: { status: "suspended", activated_at: null, expires_at: null },
+    });
+    const second = await resolveServerIdentity();
+    expect(second.userId).toBe("user-b");
+    expect(second.organization?.accountId).toBe("org-2");
+    expect(second.organization?.accountRole).toBe("agent");
+    expect(second.organization?.restrictionCode).toBe("ACCOUNT_SUSPENDED");
+    expect(second.hydration?.account?.id).toBe("org-2");
+    expect(second.hydration?.user.id).toBe("user-b");
+  });
 });

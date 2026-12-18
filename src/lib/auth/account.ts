@@ -33,7 +33,7 @@ import { hasMinRole, isAccountRole, type AccountRole } from "./roles";
 import { getT } from "@/lib/i18n/translate";
 import {
   FeatureLockedError,
-  requireModuleEnabled,
+  getAccountLockedModules,
 } from "@/lib/platform/entitlements";
 import {
   AccountRestrictedError,
@@ -128,6 +128,13 @@ export interface AccountContext {
  * minimum-role check — it's a thin wrapper over this.
  */
 export async function getCurrentAccount(): Promise<AccountContext> {
+  return resolveAccountContext();
+}
+
+async function resolveAccountContext(opts?: {
+  minRole?: AccountRole;
+  moduleId?: CrmModuleId;
+}): Promise<AccountContext> {
   const supabase = await createClient();
 
   const {
@@ -160,6 +167,11 @@ export async function getCurrentAccount(): Promise<AccountContext> {
     // hit this — surface it rather than silently widening.
     throw new ForbiddenError(`Unknown account role: ${data.account_role}`);
   }
+  if (opts?.minRole && !hasMinRole(data.account_role, opts.minRole)) {
+    throw new ForbiddenError(
+      t("requiresRole", { min: t(`roleNames.${opts.minRole}`) }),
+    );
+  }
 
   // Load the account with a plain point lookup by id rather than an
   // embedded FK join (`account:accounts!inner(...)`). The embed forces
@@ -171,12 +183,18 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   // and takes down the entire account context (issue #294). A lookup by
   // id needs no relationship inference and is gated by the same accounts
   // RLS, so it stays robust against cache staleness and older schemas.
-  const { data: account, error: accountErr } = await supabase
-    .from("accounts")
-    .select("id, name, status, activated_at, expires_at")
-    .eq("id", data.account_id)
-    .maybeSingle();
+  // When a module entitlement check is also requested, run it in parallel
+  // with the account lookup instead of sequentially afterwards.
+  const [accountResult, lockedModules] = await Promise.all([
+    supabase
+      .from("accounts")
+      .select("id, name, status, activated_at, expires_at")
+      .eq("id", data.account_id)
+      .maybeSingle(),
+    opts?.moduleId ? getAccountLockedModules(data.account_id) : null,
+  ]);
 
+  const { data: account, error: accountErr } = accountResult;
   if (accountErr) {
     console.error("[getCurrentAccount] account fetch error:", accountErr);
     throw new ForbiddenError(t("loadContext"));
@@ -188,6 +206,10 @@ export async function getCurrentAccount(): Promise<AccountContext> {
   }
 
   assertAccountAccessible(account);
+
+  if (opts?.moduleId && lockedModules?.has(opts.moduleId)) {
+    throw new FeatureLockedError(opts.moduleId);
+  }
 
   return {
     supabase,
@@ -206,20 +228,12 @@ export async function getCurrentAccount(): Promise<AccountContext> {
  * when the caller is below `min`.
  */
 export async function requireRole(min: AccountRole): Promise<AccountContext> {
-  const ctx = await getCurrentAccount();
-  if (!hasMinRole(ctx.role, min)) {
-    throw new ForbiddenError(
-      t("requiresRole", { min: t(`roleNames.${min}`) }),
-    );
-  }
-  return ctx;
+  return resolveAccountContext({ minRole: min });
 }
 
 export async function requireModule(
   moduleId: CrmModuleId,
   min: AccountRole = "viewer",
 ): Promise<AccountContext> {
-  const ctx = await requireRole(min);
-  await requireModuleEnabled(ctx.accountId, moduleId);
-  return ctx;
+  return resolveAccountContext({ minRole: min, moduleId });
 }

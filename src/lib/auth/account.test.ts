@@ -66,9 +66,19 @@ vi.mock("@/lib/supabase/server", () => ({
   createClient: () => createClient(),
 }));
 
-const { getCurrentAccount, UnauthorizedError, ForbiddenError } = await import(
-  "./account"
-);
+const mockGetAccountLockedModules = vi.fn();
+vi.mock("@/lib/platform/entitlements", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/platform/entitlements")>();
+  return {
+    ...actual,
+    getAccountLockedModules: (...args: unknown[]) =>
+      mockGetAccountLockedModules(...args),
+  };
+});
+
+const { getCurrentAccount, requireModule, UnauthorizedError, ForbiddenError } =
+  await import("./account");
 
 afterEach(() => {
   vi.clearAllMocks();
@@ -172,5 +182,118 @@ describe("getCurrentAccount", () => {
     await expect(getCurrentAccount()).rejects.toThrow(
       "Profile is not linked to an account",
     );
+  });
+});
+
+describe("requireModule (parallel account + entitlement checks)", () => {
+  it("allows owner/admin/agent when account is active and module is unlocked", async () => {
+    const { client, calls } = makeClient({
+      user: { id: "user-agent" },
+      byTable: {
+        profiles: {
+          data: { account_id: "acct-1", account_role: "agent" },
+          error: null,
+        },
+        accounts: {
+          data: {
+            id: "acct-1",
+            name: "Org",
+            status: "active",
+            activated_at: null,
+            expires_at: null,
+          },
+          error: null,
+        },
+      },
+    });
+    createClient.mockReturnValue(client);
+    mockGetAccountLockedModules.mockResolvedValue(new Set());
+
+    const ctx = await requireModule("inbox", "agent");
+    expect(ctx.accountId).toBe("acct-1");
+    expect(ctx.role).toBe("agent");
+    expect(mockGetAccountLockedModules).toHaveBeenCalledWith("acct-1");
+    // Only profiles + accounts via user client (no duplicate accounts query)
+    expect(calls.map((c) => c.table)).toEqual(["profiles", "accounts"]);
+  });
+
+  it("rejects FeatureLockedError when module is locked", async () => {
+    const { client } = makeClient({
+      user: { id: "user-owner" },
+      byTable: {
+        profiles: {
+          data: { account_id: "acct-1", account_role: "owner" },
+          error: null,
+        },
+        accounts: {
+          data: {
+            id: "acct-1",
+            name: "Org",
+            status: "active",
+            activated_at: null,
+            expires_at: null,
+          },
+          error: null,
+        },
+      },
+    });
+    createClient.mockReturnValue(client);
+    mockGetAccountLockedModules.mockResolvedValue(new Set(["pipelines"]));
+
+    await expect(requireModule("pipelines", "viewer")).rejects.toMatchObject({
+      name: "FeatureLockedError",
+      status: 403,
+      module: "pipelines",
+    });
+  });
+
+  it("rejects AccountRestrictedError when organization is suspended", async () => {
+    const { client } = makeClient({
+      user: { id: "user-admin" },
+      byTable: {
+        profiles: {
+          data: { account_id: "acct-1", account_role: "admin" },
+          error: null,
+        },
+        accounts: {
+          data: {
+            id: "acct-1",
+            name: "Org",
+            status: "suspended",
+            activated_at: null,
+            expires_at: null,
+          },
+          error: null,
+        },
+      },
+    });
+    createClient.mockReturnValue(client);
+    mockGetAccountLockedModules.mockResolvedValue(new Set());
+
+    await expect(requireModule("inbox", "agent")).rejects.toMatchObject({
+      name: "AccountRestrictedError",
+      status: 403,
+      code: "ACCOUNT_SUSPENDED",
+    });
+  });
+
+  it("rejects ForbiddenError when caller role is below minimum before querying accounts", async () => {
+    const { client, calls } = makeClient({
+      user: { id: "user-agent" },
+      byTable: {
+        profiles: {
+          data: { account_id: "acct-1", account_role: "agent" },
+          error: null,
+        },
+      },
+    });
+    createClient.mockReturnValue(client);
+    mockGetAccountLockedModules.mockResolvedValue(new Set());
+
+    await expect(requireModule("agents", "admin")).rejects.toBeInstanceOf(
+      ForbiddenError,
+    );
+    expect(calls.map((c) => c.table)).toEqual(["profiles"]);
+    expect(mockGetAccountLockedModules).not.toHaveBeenCalled();
   });
 });

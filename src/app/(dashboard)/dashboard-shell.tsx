@@ -3,7 +3,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { AuthProvider, useAuth } from "@/hooks/use-auth";
+import {
+  AuthProvider,
+  useAuth,
+  type InitialAuthHydration,
+} from "@/hooks/use-auth";
 import { Sidebar } from "@/components/layout/sidebar";
 import { Header } from "@/components/layout/header";
 import { MobileBottomNav } from "@/components/layout/mobile-bottom-nav";
@@ -130,9 +134,15 @@ function DashboardShellInner({ children }: { children: React.ReactNode }) {
   );
 }
 
-export function DashboardShell({ children }: { children: React.ReactNode }) {
+export function DashboardShell({
+  children,
+  initialAuth = null,
+}: {
+  children: React.ReactNode;
+  initialAuth?: InitialAuthHydration | null;
+}) {
   return (
-    <AuthProvider>
+    <AuthProvider initialAuth={initialAuth}>
       <DashboardShellInner>{children}</DashboardShellInner>
     </AuthProvider>
   );

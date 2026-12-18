@@ -168,18 +168,52 @@ interface ProfileRow {
   account_role: string | null;
 }
 
+export interface InitialAuthHydration {
+  user: {
+    id: string;
+    email: string | null;
+    created_at?: string;
+  };
+  profile: Profile | null;
+  account: AccountSummary | null;
+  lockedModules?: CrmModuleId[];
+}
+
 /**
  * AuthProvider — wrap this around the dashboard layout.
- * Makes ONE getSession() call for the whole tree instead of one per
- * component, avoiding internal lock contention in the Supabase client.
+ * Accepts optional server-verified initialAuth from DashboardLayout
+ * so the browser skips redundant mount waterfalls while still
+ * verifying session state and subscribing to Realtime updates.
  */
-export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
-  const [profile, setProfile] = useState<Profile | null>(null);
-  const [account, setAccount] = useState<AccountSummary | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [lockedModules, setLockedModules] = useState<CrmModuleId[]>([]);
-  const [entitlementsLoading, setEntitlementsLoading] = useState(true);
+export function AuthProvider({
+  children,
+  initialAuth = null,
+}: {
+  children: ReactNode;
+  initialAuth?: InitialAuthHydration | null;
+}) {
+  const hydratedUser = initialAuth?.user
+    ? (initialAuth.user as unknown as User)
+    : null;
+  const hasHydratedProfile = Boolean(initialAuth?.user && initialAuth?.profile);
+  const hasHydratedEntitlements = Boolean(
+    initialAuth?.user && initialAuth?.lockedModules !== undefined,
+  );
+
+  const [user, setUser] = useState<User | null>(hydratedUser);
+  const [profile, setProfile] = useState<Profile | null>(
+    initialAuth?.profile ?? null,
+  );
+  const [account, setAccount] = useState<AccountSummary | null>(
+    initialAuth?.account ?? null,
+  );
+  const [loading, setLoading] = useState(!hydratedUser);
+  const [lockedModules, setLockedModules] = useState<CrmModuleId[]>(
+    initialAuth?.lockedModules ?? [],
+  );
+  const [entitlementsLoading, setEntitlementsLoading] = useState(
+    !hasHydratedEntitlements,
+  );
   // Why the account/role couldn't be established, when it couldn't.
   // Null on the happy path.
   const [statusDetail, setStatusDetail] = useState<string | null>(null);
@@ -187,12 +221,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // local cookie read); the profile fetch crosses the network and
   // settles later. Callers that gate on `profile.*` need to know which
   // window they're in — see the type doc above.
-  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileLoading, setProfileLoading] = useState(!hasHydratedProfile);
 
   // Tracks the user ID we've successfully initiated/completed fetching
   // a profile for. This prevents redundant re-fetches and toggling
   // profileLoading back to true on window focus events/token refresh.
-  const lastFetchedUserIdRef = useRef<string | null>(null);
+  const lastFetchedUserIdRef = useRef<string | null>(
+    hasHydratedProfile ? initialAuth!.user.id : null,
+  );
+  const hydratedEntitlementsAccountIdRef = useRef<string | null>(
+    hasHydratedEntitlements
+      ? (initialAuth?.profile?.account_id ?? initialAuth?.account?.id ?? null)
+      : null,
+  );
 
   // Shared across init, auth-state-change listener, and the exposed
   // refreshProfile() callback. Reads the current session's user id and
@@ -347,19 +388,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
         if (!mounted) return;
         const currentUser = session?.user ?? null;
-        setUser(currentUser);
-
         if (currentUser) {
-          // Don't block session loading on profile fetch — chrome
-          // (header, sidebar) can render from the user object alone,
-          // profile enriches async. Callers that need to branch on
-          // profile data gate on `profileLoading` instead.
-          fetchProfile(currentUser.id);
+          setUser(currentUser);
+          if (currentUser.id !== lastFetchedUserIdRef.current) {
+            fetchProfile(currentUser.id);
+          }
         } else {
-          // No user → no profile to load. Flip profileLoading off so
-          // pages that gate on it don't wait forever on the logged-out
-          // path (the route guard or redirect should fire instead).
+          lastFetchedUserIdRef.current = null;
+          hydratedEntitlementsAccountIdRef.current = null;
+          setUser(null);
+          setProfile(null);
+          setAccount(null);
+          setLockedModules([]);
           setProfileLoading(false);
+          setEntitlementsLoading(false);
         }
       } catch (err) {
         console.error("[AuthProvider] init threw:", err);
@@ -384,9 +426,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       } else {
         lastFetchedUserIdRef.current = null;
+        hydratedEntitlementsAccountIdRef.current = null;
         setProfile(null);
         setAccount(null);
+        setLockedModules([]);
         setProfileLoading(false);
+        setEntitlementsLoading(false);
       }
 
       setLoading(false);
@@ -477,7 +522,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    void fetchEntitlements();
+    const skipInitialEntitlementsFetch =
+      hydratedEntitlementsAccountIdRef.current === accountId;
+    if (skipInitialEntitlementsFetch) {
+      // Consume the server-hydrated snapshot once; subsequent account
+      // switches or explicit re-mounts will fetch normally.
+      hydratedEntitlementsAccountIdRef.current = null;
+      setEntitlementsLoading(false);
+    } else {
+      void fetchEntitlements();
+    }
 
     const channel = supabase
       .channel(`account-entitlements:${accountId}`)

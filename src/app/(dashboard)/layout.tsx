@@ -51,5 +51,9 @@ export default async function DashboardLayout({
     );
   }
 
-  return <DashboardShell>{children}</DashboardShell>;
+  return (
+    <DashboardShell initialAuth={identity.hydration ?? null}>
+      {children}
+    </DashboardShell>
+  );
 }

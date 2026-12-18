@@ -1,7 +1,15 @@
+import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { supabaseAdmin } from "@/lib/automations/admin-client";
 import { isAccountRole, type AccountRole } from "@/lib/auth/roles";
 import { safeNextPath } from "@/lib/auth/callback";
+import { DEFAULT_CURRENCY } from "@/lib/currency";
+import type { InitialAuthHydration } from "@/hooks/use-auth";
+import {
+  CRM_MODULE_IDS,
+  isCrmModuleId,
+  type CrmModuleId,
+} from "./modules";
 import { isPlatformRole, type PlatformRole } from "./admin-auth";
 import {
   evaluateAccountRestriction,
@@ -35,6 +43,7 @@ export interface ResolvedIdentity {
   } | null;
   defaultHomePath: string;
   errorMessage?: string;
+  hydration?: InitialAuthHydration | null;
 }
 
 export function resolveDestinationForIdentity(
@@ -80,12 +89,14 @@ export function resolveDestinationForIdentity(
 }
 
 /**
- * Authoritative server-side identity resolver.
+ * Authoritative server-side identity resolver (deduplicated per-request
+ * via React.cache; never cached across requests or users).
  * Distinguishes platform-only admins, org users, dual-access users,
  * suspended/expired orgs, inactive admins, and unlinked users without
  * ever trusting client-side roles or creating dummy profiles.
  */
-export async function resolveServerIdentity(): Promise<ResolvedIdentity> {
+export const resolveServerIdentity = cache(
+  async (): Promise<ResolvedIdentity> => {
   const supabase = await createClient();
   const {
     data: { user },
@@ -116,7 +127,9 @@ export async function resolveServerIdentity(): Promise<ResolvedIdentity> {
         .maybeSingle(),
       admin
         .from("profiles")
-        .select("account_id, account_role")
+        .select(
+          "id, full_name, email, avatar_url, role, beta_features, account_id, account_role",
+        )
         .eq("user_id", user.id)
         .maybeSingle(),
     ]);
@@ -159,17 +172,58 @@ export async function resolveServerIdentity(): Promise<ResolvedIdentity> {
         ? { role: rawAdmin.role as PlatformRole, isActive: true }
         : null;
 
-    const rawProfile = profileRes.data;
+    const rawProfile = profileRes.data as {
+      id?: string;
+      full_name?: string | null;
+      email?: string | null;
+      avatar_url?: string | null;
+      role?: string | null;
+      beta_features?: string[] | null;
+      account_id: string | null;
+      account_role: string | null;
+    } | null;
     let orgInfo: ResolvedIdentity["organization"] = null;
+    let hydration: InitialAuthHydration | null = null;
     if (
       rawProfile?.account_id &&
       isAccountRole(rawProfile.account_role)
     ) {
-      const { data: acc, error: accErr } = await admin
-        .from("accounts")
-        .select("status, activated_at, expires_at")
-        .eq("id", rawProfile.account_id)
-        .maybeSingle();
+      const fetchEntitlements = async (): Promise<CrmModuleId[]> => {
+        try {
+          const { data: entData, error: entErr } = await admin
+            .from("organization_entitlements")
+            .select("locked_modules")
+            .eq("account_id", rawProfile.account_id)
+            .maybeSingle();
+
+          if (entErr) {
+            if (entErr.code === "42P01" || entErr.code === "PGRST205") {
+              return [];
+            }
+            console.error(
+              "[resolveServerIdentity] entitlements lookup failed, failing closed:",
+              entErr.message,
+            );
+            return [...CRM_MODULE_IDS];
+          }
+
+          const raw = Array.isArray(entData?.locked_modules)
+            ? entData.locked_modules
+            : [];
+          return raw.filter(isCrmModuleId);
+        } catch {
+          return [...CRM_MODULE_IDS];
+        }
+      };
+
+      const [{ data: acc, error: accErr }, lockedModules] = await Promise.all([
+        admin
+          .from("accounts")
+          .select("id, name, default_currency, status, activated_at, expires_at")
+          .eq("id", rawProfile.account_id)
+          .maybeSingle(),
+        fetchEntitlements(),
+      ]);
 
       if (accErr) {
         return {
@@ -185,13 +239,44 @@ export async function resolveServerIdentity(): Promise<ResolvedIdentity> {
       }
 
       if (acc) {
-        const restrictionCode = evaluateAccountRestriction(
-          acc as AccountLifecycleRow,
-        );
+        const accRow = acc as AccountLifecycleRow & {
+          id?: string;
+          name?: string | null;
+          default_currency?: string | null;
+        };
+        const restrictionCode = evaluateAccountRestriction(accRow);
         orgInfo = {
           accountId: rawProfile.account_id as string,
           accountRole: rawProfile.account_role,
           restrictionCode,
+        };
+        hydration = {
+          user: {
+            id: user.id,
+            email: user.email ?? null,
+            created_at: user.created_at,
+          },
+          profile: {
+            id: rawProfile.id ?? user.id,
+            full_name: rawProfile.full_name ?? null,
+            email: rawProfile.email ?? user.email ?? "",
+            avatar_url: rawProfile.avatar_url ?? null,
+            role: rawProfile.role ?? null,
+            beta_features: Array.isArray(rawProfile.beta_features)
+              ? rawProfile.beta_features
+              : [],
+            account_id: rawProfile.account_id,
+            account_role: rawProfile.account_role,
+          },
+          account: {
+            id: accRow.id ?? rawProfile.account_id,
+            name: accRow.name ?? "",
+            default_currency: accRow.default_currency ?? DEFAULT_CURRENCY,
+            status: accRow.status ?? "active",
+            activated_at: accRow.activated_at ?? null,
+            expires_at: accRow.expires_at ?? null,
+          },
+          lockedModules,
         };
       }
     }
@@ -205,6 +290,7 @@ export async function resolveServerIdentity(): Promise<ResolvedIdentity> {
         platformAdmin: activePlatformAdmin,
         organization: orgInfo,
         defaultHomePath: "/dashboard",
+        hydration,
       };
     }
 
@@ -231,6 +317,7 @@ export async function resolveServerIdentity(): Promise<ResolvedIdentity> {
         platformAdmin: null,
         organization: orgInfo,
         defaultHomePath: "/dashboard",
+        hydration,
       };
     }
 
@@ -271,4 +358,4 @@ export async function resolveServerIdentity(): Promise<ResolvedIdentity> {
         err instanceof Error ? err.message : "Failed to verify account access",
     };
   }
-}
+});
