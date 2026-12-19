@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -17,7 +17,7 @@ import {
 import type { Deal, PipelineStage } from "@/types";
 import { DealCard } from "./deal-card";
 import { Button } from "@/components/ui/button";
-import { Plus } from "lucide-react";
+import { ArrowUp, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { formatCurrency } from "@/lib/currency";
 import { useTranslations } from "next-intl";
@@ -30,6 +30,46 @@ interface PipelineBoardProps {
   onEditDeal: (deal: Deal) => void;
 }
 
+function parseTimestampMs(iso: string | null | undefined): number {
+  if (!iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+/**
+ * Pure, non-mutating newest-first sorter for a single Pipeline stage.
+ * Orders by actual stage-entry timestamp (`stage_entered_at`) descending,
+ * falling back to `created_at` when unavailable. Explicitly ignores
+ * generic `updated_at` so unrelated edits never reorder leads.
+ */
+export function sortStageDealsNewestFirst(
+  stageDeals: readonly Deal[],
+  optimisticMovedAt?: ReadonlyMap<string, { stageId: string; atMs: number }>,
+): Deal[] {
+  return [...stageDeals].sort((a, b) => {
+    const optA = optimisticMovedAt?.get(a.id);
+    const optB = optimisticMovedAt?.get(b.id);
+    const entryA =
+      optA && optA.stageId === a.stage_id
+        ? Math.max(optA.atMs, parseTimestampMs(a.stage_entered_at))
+        : parseTimestampMs(a.stage_entered_at);
+    const entryB =
+      optB && optB.stageId === b.stage_id
+        ? Math.max(optB.atMs, parseTimestampMs(b.stage_entered_at))
+        : parseTimestampMs(b.stage_entered_at);
+
+    const createdA = parseTimestampMs(a.created_at);
+    const createdB = parseTimestampMs(b.created_at);
+
+    const primaryA = entryA || createdA;
+    const primaryB = entryB || createdB;
+    if (primaryB !== primaryA) return primaryB - primaryA;
+
+    if (createdB !== createdA) return createdB - createdA;
+    return b.id.localeCompare(a.id);
+  });
+}
+
 export function PipelineBoard({
   stages,
   deals,
@@ -39,6 +79,12 @@ export function PipelineBoard({
 }: PipelineBoardProps) {
   const { defaultCurrency } = useAuth();
   const [activeDealId, setActiveDealId] = useState<string | null>(null);
+  // Tracks local drag-drop stage entry timestamps so a dropped deal
+  // immediately renders at the top of the destination column without
+  // mutating props or waiting for Realtime.
+  const [optimisticMovedAt, setOptimisticMovedAt] = useState<
+    Map<string, { stageId: string; atMs: number }>
+  >(() => new Map());
 
   const sortedStages = useMemo(
     () => [...stages].sort((a, b) => a.position - b.position),
@@ -52,8 +98,11 @@ export function PipelineBoard({
       const bucket = map.get(deal.stage_id);
       if (bucket) bucket.push(deal);
     }
+    for (const [stageId, bucket] of map.entries()) {
+      map.set(stageId, sortStageDealsNewestFirst(bucket, optimisticMovedAt));
+    }
     return map;
-  }, [sortedStages, deals]);
+  }, [sortedStages, deals, optimisticMovedAt]);
 
   const sensors = useSensors(
     // 5px activation distance avoids clicks being interpreted as drags.
@@ -82,6 +131,11 @@ export function PipelineBoard({
     if (!deal || deal.stage_id === targetStageId) return;
     if (!sortedStages.some((s) => s.id === targetStageId)) return;
 
+    setOptimisticMovedAt((prev) => {
+      const next = new Map(prev);
+      next.set(dealId, { stageId: targetStageId, atMs: Date.now() });
+      return next;
+    });
     onDealMoved(dealId, targetStageId);
   }
 
@@ -97,31 +151,36 @@ export function PipelineBoard({
       onDragEnd={handleDragEnd}
       onDragCancel={handleDragCancel}
     >
-      {/* snap-x + snap-mandatory on mobile so swipes land the next
-          stage cleanly at the viewport edge instead of mid-column.
-          Disabled on lg+ where snapping would interfere with the
-          natural layout. The board can still overflow horizontally on
-          lg+ once a pipeline has many stages (columns keep a 260px
-          min-width), so a thin scrollbar stays visible on desktop. */}
-      <div className="pipeline-scroll flex snap-x snap-mandatory gap-3 overflow-x-auto pb-4 lg:snap-none">
-        {sortedStages.map((stage) => {
-          const stageDeals = dealsByStage.get(stage.id) ?? [];
-          const totalValue = stageDeals.reduce(
-            (s, d) => s + Number(d.value || 0),
-            0,
-          );
-          return (
-            <StageColumn
-              key={stage.id}
-              stage={stage}
-              deals={stageDeals}
-              totalValue={totalValue}
-              currency={defaultCurrency}
-              onAddDeal={onAddDeal}
-              onEditDeal={onEditDeal}
-            />
-          );
-        })}
+      {/* Dynamic viewport-constrained board height so every stage column
+          has equal height and scrolls its own lead list independently
+          without expanding the page or shifting sibling columns. */}
+      <div className="flex h-[calc(100dvh-13.5rem)] min-h-[24rem] flex-col">
+        {/* snap-x + snap-mandatory on mobile so swipes land the next
+            stage cleanly at the viewport edge instead of mid-column.
+            Disabled on lg+ where snapping would interfere with the
+            natural layout. The board can still overflow horizontally on
+            lg+ once a pipeline has many stages (columns keep a 260px
+            min-width), so a thin scrollbar stays visible on desktop. */}
+        <div className="pipeline-scroll flex min-h-0 flex-1 snap-x snap-mandatory items-stretch gap-3 overflow-x-auto overflow-y-hidden pb-3 lg:snap-none">
+          {sortedStages.map((stage) => {
+            const stageDeals = dealsByStage.get(stage.id) ?? [];
+            const totalValue = stageDeals.reduce(
+              (s, d) => s + Number(d.value || 0),
+              0,
+            );
+            return (
+              <StageColumn
+                key={stage.id}
+                stage={stage}
+                deals={stageDeals}
+                totalValue={totalValue}
+                currency={defaultCurrency}
+                onAddDeal={onAddDeal}
+                onEditDeal={onEditDeal}
+              />
+            );
+          })}
+        </div>
       </div>
 
       <DragOverlay
@@ -147,6 +206,7 @@ export function PipelineBoard({
       <style jsx>{`
         .pipeline-scroll {
           scroll-behavior: smooth;
+          -webkit-overflow-scrolling: touch;
         }
         /* On touch devices the peek/snap layout already signals there's
            more to swipe, so the scrollbar is hidden for a clean look.
@@ -181,6 +241,24 @@ export function PipelineBoard({
             background-color: var(--muted-foreground);
           }
         }
+        .pipeline-col-scroll {
+          scrollbar-width: thin;
+          scrollbar-color: var(--border) transparent;
+          -webkit-overflow-scrolling: touch;
+        }
+        .pipeline-col-scroll::-webkit-scrollbar {
+          width: 6px;
+        }
+        .pipeline-col-scroll::-webkit-scrollbar-track {
+          background: transparent;
+        }
+        .pipeline-col-scroll::-webkit-scrollbar-thumb {
+          background-color: var(--border);
+          border-radius: 9999px;
+        }
+        .pipeline-col-scroll::-webkit-scrollbar-thumb:hover {
+          background-color: var(--muted-foreground);
+        }
       `}</style>
     </DndContext>
   );
@@ -203,21 +281,72 @@ function StageColumn({
 }) {
   const t = useTranslations("Pipelines.board");
   const { setNodeRef, isOver } = useDroppable({ id: stage.id });
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isScrolledDownRef = useRef(false);
+  const prevDealIdsRef = useRef<Set<string> | null>(null);
+  const [newLeadsCount, setNewLeadsCount] = useState(0);
+
+  const setCombinedRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollContainerRef.current = node;
+      setNodeRef(node);
+    },
+    [setNodeRef],
+  );
+
+  // Detect newly arrived leads in this column without force-scrolling
+  // an agent who is scrolled down reviewing older leads.
+  useEffect(() => {
+    const currentIds = new Set(deals.map((d) => d.id));
+    if (prevDealIdsRef.current === null) {
+      prevDealIdsRef.current = currentIds;
+      return;
+    }
+
+    let added = 0;
+    for (const id of currentIds) {
+      if (!prevDealIdsRef.current.has(id)) {
+        added += 1;
+      }
+    }
+    prevDealIdsRef.current = currentIds;
+
+    if (added > 0 && isScrolledDownRef.current) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setNewLeadsCount((c) => c + added);
+    }
+  }, [deals]);
+
+  const handleScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const scrolledDown = el.scrollTop > 40;
+    isScrolledDownRef.current = scrolledDown;
+    if (el.scrollTop <= 16) {
+      setNewLeadsCount((c) => (c > 0 ? 0 : c));
+    }
+  }, []);
+
+  const scrollToTop = useCallback(() => {
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    setNewLeadsCount(0);
+    isScrolledDownRef.current = false;
+  }, []);
 
   return (
     // On mobile each column is `w-[85vw]` (with a reasonable min/max)
     // so the next column's edge peeks in — a "there's more here" hint.
     // snap-start lands each column cleanly when swiping. On lg+ we
     // restore the flex-1 share-the-row behavior. The droppable ref is
-    // on the inner messages region below — intentionally NOT here, so
+    // on the inner scrollable region below — intentionally NOT here, so
     // a drag over the column header doesn't highlight the whole column.
-    <div className="flex w-[85vw] min-w-[260px] max-w-[320px] shrink-0 snap-start flex-col rounded-xl border border-border bg-card/60 p-4 lg:w-auto lg:max-w-none lg:flex-1 lg:basis-[260px] lg:shrink lg:snap-none">
+    <div className="flex h-full min-h-0 w-[85vw] min-w-[260px] max-w-[320px] shrink-0 snap-start flex-col rounded-xl border border-border bg-card/60 p-4 lg:w-auto lg:max-w-none lg:flex-1 lg:basis-[260px] lg:shrink lg:snap-none">
       {/* 3px colored top border — sits above the column's padding */}
       <div
-        className="-mx-4 -mt-4 h-[3px] rounded-t-xl"
+        className="-mx-4 -mt-4 h-[3px] shrink-0 rounded-t-xl"
         style={{ backgroundColor: stage.color }}
       />
-      <div className="flex items-center justify-between pt-3">
+      <div className="flex shrink-0 items-center justify-between pt-3">
         <h3 className="truncate text-sm font-semibold text-foreground">
           {stage.name}
         </h3>
@@ -225,13 +354,25 @@ function StageColumn({
           {deals.length}
         </span>
       </div>
-      <p className="text-xs text-muted-foreground">
+      <p className="shrink-0 text-xs text-muted-foreground">
         {formatCurrency(totalValue, currency)}
       </p>
 
+      {newLeadsCount > 0 && (
+        <button
+          type="button"
+          onClick={scrollToTop}
+          className="mt-2 inline-flex shrink-0 items-center justify-center gap-1 self-center rounded-full border border-primary/30 bg-primary/10 px-2.5 py-0.5 text-[11px] font-medium text-primary transition-colors hover:bg-primary/20"
+        >
+          <ArrowUp className="h-3 w-3" />
+          New leads ({newLeadsCount})
+        </button>
+      )}
+
       <div
-        ref={setNodeRef}
-        className={`mt-3 flex flex-1 flex-col gap-2 rounded-lg transition-all ${
+        ref={setCombinedRef}
+        onScroll={handleScroll}
+        className={`pipeline-col-scroll mt-3 flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-y-contain rounded-lg pr-1 transition-all ${
           isOver
             ? "bg-primary/5 outline outline-2 outline-dashed outline-primary outline-offset-2"
             : ""
@@ -257,7 +398,7 @@ function StageColumn({
         variant="ghost"
         size="sm"
         onClick={() => onAddDeal(stage.id)}
-        className="mt-3 w-full justify-start border border-dashed border-border bg-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground"
+        className="mt-3 w-full shrink-0 justify-start border border-dashed border-border bg-transparent text-muted-foreground hover:border-border hover:bg-muted hover:text-foreground"
       >
         <Plus className="mr-1 h-3 w-3" />
         {t("addDeal")}
@@ -284,6 +425,7 @@ function DraggableDealCard({
       ref={setNodeRef}
       {...listeners}
       {...attributes}
+      className="shrink-0"
       style={{ opacity: isDragging ? 0.3 : 1, touchAction: "none" }}
     >
       <DealCard deal={deal} stage={stage} onEdit={onEdit} />
