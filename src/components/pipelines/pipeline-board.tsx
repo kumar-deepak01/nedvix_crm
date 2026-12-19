@@ -5,7 +5,8 @@ import {
   DndContext,
   DragOverlay,
   KeyboardSensor,
-  PointerSensor,
+  MouseSensor,
+  TouchSensor,
   useSensor,
   useSensors,
   useDroppable,
@@ -17,7 +18,7 @@ import {
 import type { Deal, PipelineStage } from "@/types";
 import { DealCard } from "./deal-card";
 import { Button } from "@/components/ui/button";
-import { ArrowUp, Plus } from "lucide-react";
+import { ArrowUp, GripVertical, Plus } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { formatCurrency } from "@/lib/currency";
 import { useTranslations } from "next-intl";
@@ -105,8 +106,13 @@ export function PipelineBoard({
   }, [sortedStages, deals, optimisticMovedAt]);
 
   const sensors = useSensors(
-    // 5px activation distance avoids clicks being interpreted as drags.
-    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    // Desktop mouse drag anywhere on card (5px activation avoids click/drag conflict).
+    useSensor(MouseSensor, { activationConstraint: { distance: 5 } }),
+    // Touch drag restricted to the dedicated 6-dot grip handle via onTouchStart,
+    // with delay + tolerance so intentional hold-drag never blocks native scrolling.
+    useSensor(TouchSensor, {
+      activationConstraint: { delay: 180, tolerance: 8 },
+    }),
     // Keyboard drag support: focus a card, Space to pick up, arrows to move,
     // Space to drop, Escape to cancel.
     useSensor(KeyboardSensor),
@@ -147,6 +153,7 @@ export function PipelineBoard({
     <DndContext
       sensors={sensors}
       collisionDetection={closestCorners}
+      autoScroll={{ threshold: { x: 0.2, y: 0.2 } }}
       onDragStart={handleDragStart}
       onDragEnd={handleDragEnd}
       onDragCancel={handleDragCancel}
@@ -154,7 +161,11 @@ export function PipelineBoard({
       {/* Dynamic viewport-constrained board height so every stage column
           has equal height and scrolls its own lead list independently
           without expanding the page or shifting sibling columns. */}
-      <div className="flex h-[calc(100dvh-13.5rem)] min-h-[24rem] flex-col">
+      <div
+        className={`flex h-[calc(100dvh-14rem)] min-h-[20rem] flex-col lg:h-[calc(100dvh-13.5rem)] lg:min-h-[24rem] ${
+          activeDealId ? "select-none" : ""
+        }`}
+      >
         {/* snap-x + snap-mandatory on mobile so swipes land the next
             stage cleanly at the viewport edge instead of mid-column.
             Disabled on lg+ where snapping would interfere with the
@@ -258,6 +269,17 @@ export function PipelineBoard({
         }
         .pipeline-col-scroll::-webkit-scrollbar-thumb:hover {
           background-color: var(--muted-foreground);
+        }
+        /* Show the dedicated touch drag handle on mobile/tablet and
+           hybrid touchscreen laptops (any-pointer: coarse), while keeping
+           mouse-only desktop cards clean. */
+        .pipeline-touch-handle {
+          display: none;
+        }
+        @media (max-width: 1023px), (any-pointer: coarse) {
+          .pipeline-touch-handle {
+            display: inline-flex;
+          }
         }
       `}</style>
     </DndContext>
@@ -420,15 +442,47 @@ function DraggableDealCard({
     id: deal.id,
   });
 
+  const handleEdit = useCallback(
+    (d: Deal) => {
+      if (isDragging) return;
+      onEdit(d);
+    },
+    [isDragging, onEdit],
+  );
+
   return (
     <div
       ref={setNodeRef}
-      {...listeners}
       {...attributes}
-      className="shrink-0"
-      style={{ opacity: isDragging ? 0.3 : 1, touchAction: "none" }}
+      onMouseDown={
+        listeners?.onMouseDown as
+          | React.MouseEventHandler<HTMLDivElement>
+          | undefined
+      }
+      onKeyDown={
+        listeners?.onKeyDown as
+          | React.KeyboardEventHandler<HTMLDivElement>
+          | undefined
+      }
+      className={`relative shrink-0 ${isDragging ? "select-none" : ""}`}
+      style={{ opacity: isDragging ? 0.3 : 1 }}
     >
-      <DealCard deal={deal} stage={stage} onEdit={onEdit} />
+      <DealCard deal={deal} stage={stage} onEdit={handleEdit} />
+      <button
+        type="button"
+        aria-label={`Drag ${deal.title}`}
+        title="Hold and drag to move stage"
+        onTouchStart={
+          listeners?.onTouchStart as
+            | React.TouchEventHandler<HTMLButtonElement>
+            | undefined
+        }
+        onClick={(e) => e.stopPropagation()}
+        style={{ touchAction: "none" }}
+        className="pipeline-touch-handle absolute right-1.5 top-1/2 z-10 h-10 w-10 -translate-y-1/2 cursor-grab select-none items-center justify-center rounded-lg border border-border/60 bg-card/85 text-muted-foreground shadow-sm backdrop-blur-sm active:cursor-grabbing active:bg-muted"
+      >
+        <GripVertical className="h-4 w-4" />
+      </button>
     </div>
   );
 }

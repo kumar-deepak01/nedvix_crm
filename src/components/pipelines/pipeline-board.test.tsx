@@ -163,13 +163,18 @@ describe("PipelineBoard independent column scrolling & scale", () => {
       );
 
       // Dynamic viewport constraint and independent column scroll classes
-      expect(html).toContain("h-[calc(100dvh-13.5rem)]");
+      expect(html).toContain("h-[calc(100dvh-14rem)]");
+      expect(html).toContain("lg:h-[calc(100dvh-13.5rem)]");
       expect(html).toContain("pipeline-scroll");
       expect(html).toContain("pipeline-col-scroll");
       expect(html).toContain("overflow-y-auto");
       expect(html).toContain("overscroll-y-contain");
       expect(html).toContain("min-h-0");
       expect(html).toContain("dropDealHere");
+      // Dedicated touch drag handle with touch-action:none restricted to handle
+      expect(html).toContain("pipeline-touch-handle");
+      expect(html).toContain('aria-label="Drag Lead 1"');
+      expect(html).toContain('style="touch-action:none"');
 
       // Newest deal in dataset appears before deal-0001
       const newestId = `deal-${String(count).padStart(4, "0")}`;
