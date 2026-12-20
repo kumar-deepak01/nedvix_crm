@@ -1,7 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
+import MetaConnect from "./MetaConnect";
 import {
   AlertCircle,
   CheckCircle2,
@@ -108,6 +110,20 @@ export function MetaAdsPanel({
 }: {
   onStatusChange?: () => void;
 }) {
+  return (
+    <Suspense fallback={null}>
+      <MetaAdsPanelInner onStatusChange={onStatusChange} />
+    </Suspense>
+  );
+}
+
+function MetaAdsPanelInner({
+  onStatusChange,
+}: {
+  onStatusChange?: () => void;
+}) {
+  const searchParams = useSearchParams();
+  const metaMode = searchParams.get("meta");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [verifying, setVerifying] = useState(false);
@@ -383,192 +399,232 @@ export function MetaAdsPanel({
       )}
 
       {/* Connection & Credentials */}
-      <div className="space-y-4 rounded-xl border border-border bg-card p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h4 className="text-sm font-semibold text-foreground">
-              1. Meta Dataset & Credential Setup
-            </h4>
-            <p className="text-xs text-muted-foreground">
-              Credentials are encrypted server-side with AES-256-GCM and never
-              exposed after saving.
-            </p>
-          </div>
-          {existingWaWabaId && config.waba_id !== existingWaWabaId && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                setConfig((prev) => ({ ...prev, waba_id: existingWaWabaId }))
-              }
-            >
-              Use Connected WABA ({existingWaWabaId})
-            </Button>
-          )}
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-2">
-          <div className="space-y-1.5">
-            <Label htmlFor="meta-business-id">Meta Business Account ID</Label>
-            <Input
-              id="meta-business-id"
-              placeholder="e.g. 123456789012345"
-              value={config.meta_business_id}
-              onChange={(e) =>
-                setConfig((p) => ({ ...p, meta_business_id: e.target.value }))
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="meta-waba-id">
-              WhatsApp Business Account ID (WABA) *
-            </Label>
-            <Input
-              id="meta-waba-id"
-              placeholder="e.g. 100234567890456"
-              value={config.waba_id}
-              onChange={(e) =>
-                setConfig((p) => ({ ...p, waba_id: e.target.value }))
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="meta-dataset-id">Meta Dataset ID *</Label>
-            <Input
-              id="meta-dataset-id"
-              placeholder="Dataset ID from Events Manager"
-              value={config.dataset_id}
-              onChange={(e) =>
-                setConfig((p) => ({ ...p, dataset_id: e.target.value }))
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="meta-ad-account-id">Ad Account ID (Optional)</Label>
-            <Input
-              id="meta-ad-account-id"
-              placeholder="e.g. act_123456789"
-              value={config.ad_account_id}
-              onChange={(e) =>
-                setConfig((p) => ({ ...p, ad_account_id: e.target.value }))
-              }
-            />
-          </div>
-          <div className="space-y-1.5 sm:col-span-2">
-            <div className="flex items-center justify-between">
-              <Label htmlFor="meta-access-token">
-                Meta System User Access Token *
-              </Label>
-              {hasAccessToken && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                  <ShieldCheck className="h-3.5 w-3.5" />
-                  Token saved (encrypted)
-                </span>
+      {(() => {
+        const manualCredentialForm = (
+          <div className="space-y-4 rounded-xl border border-border bg-card p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-semibold text-foreground">
+                  1. Meta Dataset &amp; Credential Setup
+                </h4>
+                <p className="text-xs text-muted-foreground">
+                  Credentials are encrypted server-side with AES-256-GCM and
+                  never exposed after saving.
+                </p>
+              </div>
+              {existingWaWabaId && config.waba_id !== existingWaWabaId && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setConfig((prev) => ({ ...prev, waba_id: existingWaWabaId }))
+                  }
+                >
+                  Use Connected WABA ({existingWaWabaId})
+                </Button>
               )}
             </div>
-            <Input
-              id="meta-access-token"
-              type="password"
-              autoComplete="off"
-              placeholder={
-                hasAccessToken
-                  ? "Enter a new token only to replace the saved credential"
-                  : "Paste System User token with whatsapp_business_manage_events"
-              }
-              value={accessTokenInput}
-              onChange={(e) => setAccessTokenInput(e.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="meta-test-code">
-              Test Event Code (Events Manager)
-            </Label>
-            <Input
-              id="meta-test-code"
-              placeholder="Optional e.g. TEST12345"
-              value={config.test_event_code}
-              onChange={(e) =>
-                setConfig((p) => ({ ...p, test_event_code: e.target.value }))
-              }
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="meta-attr-window">Attribution Window (Days)</Label>
-            <Input
-              id="meta-attr-window"
-              type="number"
-              min={1}
-              max={28}
-              value={config.attribution_window_days}
-              onChange={(e) =>
-                setConfig((p) => ({
-                  ...p,
-                  attribution_window_days: Number(e.target.value) || 7,
-                }))
-              }
-            />
-          </div>
-        </div>
 
-        <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
-          <input
-            type="checkbox"
-            className="mt-0.5 h-4 w-4 accent-primary"
-            checked={config.consent_confirmed}
-            onChange={(e) =>
-              setConfig((p) => ({ ...p, consent_confirmed: e.target.checked }))
-            }
-          />
-          <span>
-            I confirm our organization has user consent and complies with Meta
-            Business Tools Terms. NEDVIXCRM only sends minimal conversion
-            milestones (<code className="text-[11px]">ctwa_clid</code>,{" "}
-            <code className="text-[11px]">waba_id</code>, event name) and never
-            shares chat transcripts, AI prompts, student details, or minors&apos;
-            personal information.
-          </span>
-        </label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="meta-business-id">Meta Business Account ID</Label>
+                <Input
+                  id="meta-business-id"
+                  name="meta_business_numeric_id"
+                  autoComplete="off"
+                  placeholder="e.g. 123456789012345"
+                  value={config.meta_business_id}
+                  onChange={(e) =>
+                    setConfig((p) => ({ ...p, meta_business_id: e.target.value }))
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="meta-waba-id">
+                  WhatsApp Business Account ID (WABA) *
+                </Label>
+                <Input
+                  id="meta-waba-id"
+                  name="meta_waba_numeric_id"
+                  autoComplete="off"
+                  placeholder="e.g. 100234567890456"
+                  value={config.waba_id}
+                  onChange={(e) =>
+                    setConfig((p) => ({ ...p, waba_id: e.target.value }))
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="meta-dataset-id">Meta Dataset ID *</Label>
+                <Input
+                  id="meta-dataset-id"
+                  name="meta_dataset_numeric_id"
+                  autoComplete="off"
+                  placeholder="Dataset ID from Events Manager"
+                  value={config.dataset_id}
+                  onChange={(e) =>
+                    setConfig((p) => ({ ...p, dataset_id: e.target.value }))
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="meta-ad-account-id">Ad Account ID (Optional)</Label>
+                <Input
+                  id="meta-ad-account-id"
+                  name="meta_ad_account_numeric_id"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="off"
+                  placeholder="Numeric ID e.g. 123456789"
+                  value={config.ad_account_id}
+                  onChange={(e) =>
+                    setConfig((p) => ({
+                      ...p,
+                      ad_account_id: e.target.value.replace(/\D/g, ""),
+                    }))
+                  }
+                />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="meta-access-token">
+                    Meta System User Access Token *
+                  </Label>
+                  {hasAccessToken && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                      <ShieldCheck className="h-3.5 w-3.5" />
+                      Token saved (encrypted)
+                    </span>
+                  )}
+                </div>
+                <Input
+                  id="meta-access-token"
+                  name="meta_system_user_token"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={
+                    hasAccessToken
+                      ? "Enter a new token only to replace the saved credential"
+                      : "Paste System User token with whatsapp_business_manage_events"
+                  }
+                  value={accessTokenInput}
+                  onChange={(e) => setAccessTokenInput(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="meta-test-code">
+                  Test Event Code (Events Manager)
+                </Label>
+                <Input
+                  id="meta-test-code"
+                  autoComplete="off"
+                  placeholder="Optional e.g. TEST12345"
+                  value={config.test_event_code}
+                  onChange={(e) =>
+                    setConfig((p) => ({ ...p, test_event_code: e.target.value }))
+                  }
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="meta-attr-window">Attribution Window (Days)</Label>
+                <Input
+                  id="meta-attr-window"
+                  type="number"
+                  min={1}
+                  max={28}
+                  value={config.attribution_window_days}
+                  onChange={(e) =>
+                    setConfig((p) => ({
+                      ...p,
+                      attribution_window_days: Number(e.target.value) || 7,
+                    }))
+                  }
+                />
+              </div>
+            </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-          <div className="flex flex-wrap gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={verifying || saving}
-              onClick={handleVerify}
-            >
-              {verifying ? (
-                <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
-              ) : (
-                <CheckCircle2 className="mr-1.5 h-4 w-4" />
+            <label className="flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 p-3 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 accent-primary"
+                checked={config.consent_confirmed}
+                onChange={(e) =>
+                  setConfig((p) => ({
+                    ...p,
+                    consent_confirmed: e.target.checked,
+                  }))
+                }
+              />
+              <span>
+                I confirm our organization has user consent and complies with
+                Meta Business Tools Terms. NEDVIXCRM only sends minimal
+                conversion milestones (<code className="text-[11px]">ctwa_clid</code>
+                , <code className="text-[11px]">waba_id</code>, event name) and
+                never shares chat transcripts, AI prompts, student details, or
+                minors&apos; personal information.
+              </span>
+            </label>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={verifying || saving}
+                  onClick={handleVerify}
+                >
+                  {verifying ? (
+                    <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                  ) : (
+                    <CheckCircle2 className="mr-1.5 h-4 w-4" />
+                  )}
+                  Test Connection
+                </Button>
+                <Button
+                  type="button"
+                  disabled={saving || verifying}
+                  onClick={() => handleSave()}
+                >
+                  {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+                  Save Settings
+                </Button>
+              </div>
+              {status !== "not_connected" && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={disconnecting}
+                  onClick={handleDisconnect}
+                  className="text-red-500 hover:bg-red-500/10 hover:text-red-600"
+                >
+                  <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                  Disconnect
+                </Button>
               )}
-              Test Connection
-            </Button>
-            <Button
-              type="button"
-              disabled={saving || verifying}
-              onClick={() => handleSave()}
-            >
-              {saving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              Save Settings
-            </Button>
+            </div>
           </div>
-          {status !== "not_connected" && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={disconnecting}
-              onClick={handleDisconnect}
-              className="text-red-500 hover:bg-red-500/10 hover:text-red-600"
-            >
-              <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-              Disconnect
-            </Button>
-          )}
-        </div>
-      </div>
+        );
+
+        const showOAuthOnboarding =
+          status !== "connected" ||
+          metaMode === "select" ||
+          metaMode === "failed" ||
+          metaMode === "cancelled";
+
+        return showOAuthOnboarding ? (
+          <MetaConnect
+            manual={manualCredentialForm}
+            onSaved={() => {
+              void loadConfig();
+              onStatusChange?.();
+            }}
+          />
+        ) : (
+          manualCredentialForm
+        );
+      })()}
 
       {/* Conversion Events & Stage Mapping */}
       <div className="space-y-4 rounded-xl border border-border bg-card p-5">

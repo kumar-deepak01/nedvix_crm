@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { Suspense, useCallback, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
   ArrowLeft,
@@ -123,6 +124,16 @@ function StatusPill({
 }
 
 export function IntegrationsHub() {
+  return (
+    <Suspense fallback={null}>
+      <IntegrationsHubInner />
+    </Suspense>
+  );
+}
+
+function IntegrationsHubInner() {
+  const searchParams = useSearchParams();
+  const metaParam = searchParams.get("meta");
   const [items, setItems] = useState<IntegrationCardItem[]>(() =>
     INTEGRATION_REGISTRY.map((entry) => ({
       ...entry,
@@ -130,8 +141,22 @@ export function IntegrationsHub() {
     })),
   );
   const [activeProvider, setActiveProvider] =
-    useState<IntegrationProviderId | null>(null);
+    useState<IntegrationProviderId | null>(() =>
+      metaParam === "select" || metaParam === "failed" || metaParam === "cancelled"
+        ? "meta_ads"
+        : null,
+    );
   const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    if (
+      metaParam === "select" ||
+      metaParam === "failed" ||
+      metaParam === "cancelled"
+    ) {
+      setActiveProvider("meta_ads");
+    }
+  }, [metaParam]);
 
   const loadIntegrations = useCallback(async () => {
     try {
