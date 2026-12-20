@@ -15,6 +15,7 @@ import {
   type ConversationGoalRow,
 } from '@/lib/integrations/conversion-engine/goals'
 import { evaluateAndDispatchConversion } from '@/lib/integrations/conversion-engine/engine'
+import { dispatchIntegrationEvent } from '@/lib/integrations/core/event-dispatcher'
 
 async function safeLoadConversationGoals(
   admin: SupabaseClient,
@@ -367,6 +368,44 @@ export async function processInboundLeadIntelligence(
         .update(dealUpdate)
         .eq('id', deal.id)
         .eq('account_id', accountId)
+    }
+
+    const tempChanged =
+      evalRes.resultingTemperature !== (deal.lead_temperature ?? 'unclassified')
+    const stageChanged = nextStageId !== deal.stage_id
+
+    if (isNewDeal || tempChanged || stageChanged) {
+      const hubEvent = isNewDeal
+        ? 'lead.created'
+        : stageChanged
+          ? 'pipeline.stage_changed'
+          : 'lead.temperature_changed'
+
+      void dispatchIntegrationEvent({
+        admin,
+        accountId,
+        eventType: hubEvent,
+        entityType: 'deal',
+        entityId: deal.id,
+        contactId: args.contactId,
+        conversationId: args.conversationId,
+        dealId: deal.id,
+        pipelineId: deal.pipeline_id,
+        stageId: nextStageId,
+        leadTemperature: evalRes.resultingTemperature,
+        idempotencySuffix: isNewDeal ? undefined : `${deal.id}:${evalRes.resultingTemperature}:${nextStageId}`,
+        record: {
+          lead_id: deal.id,
+          contact_name: args.contactLabel,
+          lead_source: 'whatsapp',
+          pipeline: deal.pipeline_id,
+          pipeline_stage: nextStageId,
+          lead_temperature: evalRes.resultingTemperature,
+          lead_score: evalRes.resultingScore,
+          enquiry_date: args.receivedAt,
+          last_activity: args.receivedAt,
+        },
+      }).catch(() => {})
     }
 
     // Re-engagement detection for cold or previously decayed leads

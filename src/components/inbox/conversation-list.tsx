@@ -25,6 +25,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { AssignedAgentBadge } from "./assigned-agent-badge";
+import { AiCallingHeaderControl } from "./ai-calling-header-control";
 
 export interface LockedConversation {
   id: string;
@@ -431,6 +432,10 @@ export function ConversationList({
             </button>
           </div>
         )}
+
+        <div className="flex items-center">
+          <AiCallingHeaderControl />
+        </div>
       </div>
 
       {/* Conversation Items.

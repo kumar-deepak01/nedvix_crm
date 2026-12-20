@@ -41,7 +41,7 @@ describe("Settings Integrations Tab & Registry", () => {
     expect(resolveSection("integrations")).toBe("integrations");
   });
 
-  it("registers Meta Ads as functional and future providers as Coming Soon", () => {
+  it("registers Meta Ads and all 7 hub providers as functional without Zapier", () => {
     const ids = INTEGRATION_REGISTRY.map((i) => i.id);
     expect(ids).toEqual([
       "meta_ads",
@@ -53,9 +53,8 @@ describe("Settings Integrations Tab & Registry", () => {
       "make",
       "custom_webhooks",
     ]);
-    expect(INTEGRATION_REGISTRY[0].availability).toBe("functional");
-    for (const future of INTEGRATION_REGISTRY.slice(1)) {
-      expect(future.availability).toBe("coming_soon");
+    for (const entry of INTEGRATION_REGISTRY) {
+      expect(entry.availability).toBe("functional");
     }
   });
 });

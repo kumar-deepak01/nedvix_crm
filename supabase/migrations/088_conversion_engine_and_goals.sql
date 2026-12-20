@@ -269,3 +269,4 @@ CREATE TRIGGER trg_deals_conversion_engine
   EXECUTE FUNCTION public.enqueue_deal_conversion_on_stage_change();
 
 COMMIT;
+

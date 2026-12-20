@@ -22,6 +22,7 @@ import {
   TemplatePicker,
   type TemplateSendValues,
 } from '@/components/inbox/template-picker';
+import { CreatePaymentLinkDialog } from '@/components/integrations/create-payment-link-dialog';
 import {
   Sheet,
   SheetContent,
@@ -43,6 +44,7 @@ import {
   Building2,
   Copy,
   Check,
+  CreditCard,
   Loader2,
   Plus,
   Trash2,
@@ -192,6 +194,7 @@ export function ContactDetailView({
   // with this contact by sending an approved template. The send route
   // find-or-creates the conversation, so no inbound message is required.
   const [templatePickerOpen, setTemplatePickerOpen] = useState(false);
+  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [sendingTemplate, setSendingTemplate] = useState(false);
 
   // Details tab
@@ -567,7 +570,7 @@ export function ContactDetailView({
                   </div>
                 </div>
               </div>
-              <div className="mt-3">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
                 <Button
                   size="sm"
                   onClick={() => setTemplatePickerOpen(true)}
@@ -581,7 +584,23 @@ export function ContactDetailView({
                   )}
                   {t('sendTemplateBtn')}
                 </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setPaymentDialogOpen(true)}
+                >
+                  <CreditCard className="size-4 mr-1" />
+                  Payment Link
+                </Button>
               </div>
+              <CreatePaymentLinkDialog
+                open={paymentDialogOpen}
+                onOpenChange={setPaymentDialogOpen}
+                contactId={contact.id}
+                contactName={contact.name}
+                contactPhone={contact.phone}
+                contactEmail={contact.email}
+              />
             </SheetHeader>
 
             {/* Tabs */}
@@ -675,6 +694,83 @@ export function ContactDetailView({
                     )}
                     {t('saveChangesBtn')}
                   </Button>
+
+                  {canWrite && (
+                    <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2">
+                      <p className="text-xs font-medium text-foreground">
+                        Automated Calling Consent
+                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <label className="flex items-center gap-2 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(
+                              (contact as Contact & { calling_consent?: boolean })
+                                .calling_consent,
+                            )}
+                            onChange={async (e) => {
+                              const nextConsent = e.target.checked;
+                              const res = await fetch(
+                                `/api/contacts/${contact.id}/calling-consent`,
+                                {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({
+                                    calling_consent: nextConsent,
+                                    consent_source: "manual_staff_verified",
+                                    do_not_call: false,
+                                  }),
+                                },
+                              );
+                              if (res.ok) {
+                                toast.success(
+                                  nextConsent
+                                    ? "Calling consent recorded"
+                                    : "Calling consent revoked",
+                                );
+                                void fetchContact();
+                              } else {
+                                toast.error("Failed to update calling consent");
+                              }
+                            }}
+                          />
+                          <span>Verified Calling Consent</span>
+                        </label>
+                        <label className="flex items-center gap-2 cursor-pointer text-destructive">
+                          <input
+                            type="checkbox"
+                            checked={Boolean(
+                              (contact as Contact & { do_not_call?: boolean })
+                                .do_not_call,
+                            )}
+                            onChange={async (e) => {
+                              const dnc = e.target.checked;
+                              const res = await fetch(
+                                `/api/contacts/${contact.id}/calling-consent`,
+                                {
+                                  method: "PATCH",
+                                  headers: { "Content-Type": "application/json" },
+                                  body: JSON.stringify({
+                                    calling_consent: false,
+                                    do_not_call: dnc,
+                                  }),
+                                },
+                              );
+                              if (res.ok) {
+                                toast.success(
+                                  dnc ? "Marked Do Not Call" : "Removed Do Not Call",
+                                );
+                                void fetchContact();
+                              } else {
+                                toast.error("Failed to update Do Not Call");
+                              }
+                            }}
+                          />
+                          <span>Do Not Call</span>
+                        </label>
+                      </div>
+                    </div>
+                  )}
 
                   {canWrite && (
                     <div className="pt-2 space-y-2.5">

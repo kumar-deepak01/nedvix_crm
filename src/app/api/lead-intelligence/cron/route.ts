@@ -6,6 +6,7 @@ import { runFollowupReminderSweep, runLeadDecaySweep } from '@/lib/pipelines/agi
 import { recoverMissedInboundMessages } from '@/lib/pipelines/recovery'
 import { processPendingMetaConversionEvents } from '@/lib/integrations/meta-ads/delivery'
 import { processPendingBusinessEvents } from '@/lib/integrations/conversion-engine/engine'
+import { processIntegrationActionLogs } from '@/lib/integrations/core/worker'
 import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
 
 function safeEqual(aRaw: string | null, bRaw: string | undefined): boolean {
@@ -78,12 +79,13 @@ export async function GET(request: Request) {
       }
     }
 
-    const [decay, reminders, recovery, businessEvents, metaConversions] = await Promise.all([
+    const [decay, reminders, recovery, businessEvents, metaConversions, integrationJobs] = await Promise.all([
       runLeadDecaySweep(db, now),
       runFollowupReminderSweep(db, now),
       recoverMissedInboundMessages(db, now),
       processPendingBusinessEvents(db, now),
       processPendingMetaConversionEvents(db, now),
+      processIntegrationActionLogs(db, now, 25),
     ])
 
     return NextResponse.json({
@@ -98,6 +100,7 @@ export async function GET(request: Request) {
       recovery,
       businessEvents,
       metaConversions,
+      integrationJobs,
     })
   } catch (err) {
     return NextResponse.json(

@@ -31,6 +31,17 @@ const MetaAdsPanel = dynamic(
   },
 );
 
+const ProviderConfigPanel = dynamic(
+  () => import("./provider-config-panel").then((m) => m.ProviderConfigPanel),
+  {
+    loading: () => (
+      <div className="flex h-48 items-center justify-center">
+        <Loader2 className="h-6 w-6 animate-spin text-primary" />
+      </div>
+    ),
+  },
+);
+
 interface IntegrationCardItem extends IntegrationRegistryEntry {
   status: IntegrationStatus;
 }
@@ -139,7 +150,8 @@ export function IntegrationsHub() {
     void loadIntegrations();
   }, [loadIntegrations]);
 
-  if (activeProvider === "meta_ads") {
+  if (activeProvider) {
+    const activeEntry = items.find((i) => i.id === activeProvider);
     return (
       <div className="space-y-4">
         <div className="flex items-center gap-3">
@@ -153,13 +165,24 @@ export function IntegrationsHub() {
             All Integrations
           </Button>
           <div>
-            <h2 className="text-lg font-semibold text-foreground">Meta Ads</h2>
+            <h2 className="text-lg font-semibold text-foreground">
+              {activeEntry?.name ?? "Integration"}
+            </h2>
             <p className="text-xs text-muted-foreground">
-              Click-to-WhatsApp Conversions API & milestone sync
+              {activeEntry?.description ?? ""}
             </p>
           </div>
         </div>
-        <MetaAdsPanel onStatusChange={loadIntegrations} />
+        {activeProvider === "meta_ads" ? (
+          <MetaAdsPanel onStatusChange={loadIntegrations} />
+        ) : (
+          <ProviderConfigPanel
+            provider={activeProvider}
+            title={activeEntry?.name ?? activeProvider}
+            description={activeEntry?.description ?? ""}
+            onStatusChange={loadIntegrations}
+          />
+        )}
       </div>
     );
   }

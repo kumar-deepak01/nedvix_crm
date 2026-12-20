@@ -29,6 +29,7 @@ import {
   RefreshCw,
   PanelRightOpen,
   PanelRightClose,
+  CreditCard,
 } from "lucide-react";
 import { format, isToday, isYesterday, differenceInHours } from "date-fns";
 import { useLocale, useTranslations } from "next-intl";
@@ -55,6 +56,7 @@ import { TemplatePicker } from "./template-picker";
 import { AiThreadBanner } from "./ai-thread-banner";
 import { buildReplyPreview } from "./reply-quote";
 import { AssignedAgentBadge } from "./assigned-agent-badge";
+import { CreatePaymentLinkDialog } from "@/components/integrations/create-payment-link-dialog";
 import {
   renderTemplateBody,
   templateHeaderMediaUrl,
@@ -210,6 +212,7 @@ export function MessageThread({
   } | null>(null);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const [templateModalOpen, setTemplateModalOpen] = useState(false);
+  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [profilesVersion, setProfilesVersion] = useState(0);
   const [reactions, setReactions] = useState<MessageReaction[]>([]);
@@ -1145,6 +1148,14 @@ export function MessageThread({
                   </DropdownMenuItem>
                 </>
               )}
+              <DropdownMenuSeparator className="bg-border" />
+              <DropdownMenuItem
+                onClick={() => setPaymentDialogOpen(true)}
+                className="text-sm"
+              >
+                <CreditCard className="mr-2 h-3.5 w-3.5" />
+                Create Payment Link
+              </DropdownMenuItem>
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
@@ -1415,6 +1426,19 @@ export function MessageThread({
         open={templateModalOpen}
         onOpenChange={setTemplateModalOpen}
         onSelect={handleSendTemplate}
+      />
+
+      <CreatePaymentLinkDialog
+        open={paymentDialogOpen}
+        onOpenChange={setPaymentDialogOpen}
+        contactId={contact?.id ?? conversation.contact_id}
+        contactName={contactDisplayName}
+        contactPhone={contact?.phone ?? null}
+        contactEmail={contact?.email ?? null}
+        conversationId={conversation.id}
+        onSendViaWhatsApp={async (text) => {
+          await handleSend(text);
+        }}
       />
 
       {/* Full-size viewer for the thread's images/videos. Renders nothing

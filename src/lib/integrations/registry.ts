@@ -81,7 +81,7 @@ export const INTEGRATION_REGISTRY: readonly IntegrationRegistryEntry[] = [
       "Automate outbound qualification, demo confirmation calls, and missed-call follow-ups with consent controls.",
     category: "voice",
     categoryLabel: "Voice & Calling",
-    availability: "coming_soon",
+    availability: "functional",
     brandColor: "#EA580C",
   },
   {
@@ -91,7 +91,7 @@ export const INTEGRATION_REGISTRY: readonly IntegrationRegistryEntry[] = [
       "Sync offline CRM conversions and qualified lead milestones with Google Ads campaigns.",
     category: "advertising",
     categoryLabel: "Advertising",
-    availability: "coming_soon",
+    availability: "functional",
     brandColor: "#4285F4",
   },
   {
@@ -101,7 +101,7 @@ export const INTEGRATION_REGISTRY: readonly IntegrationRegistryEntry[] = [
       "Two-way calendar sync for team availability, demo scheduling, and automatic Meet links.",
     category: "calendar",
     categoryLabel: "Scheduling",
-    availability: "coming_soon",
+    availability: "functional",
     brandColor: "#1A73E8",
   },
   {
@@ -111,7 +111,7 @@ export const INTEGRATION_REGISTRY: readonly IntegrationRegistryEntry[] = [
       "Export leads, pipeline stage changes, and campaign performance rows automatically.",
     category: "productivity",
     categoryLabel: "Productivity",
-    availability: "coming_soon",
+    availability: "functional",
     brandColor: "#0F9D58",
   },
   {
@@ -121,7 +121,7 @@ export const INTEGRATION_REGISTRY: readonly IntegrationRegistryEntry[] = [
       "Collect WhatsApp payments and reconcile verified purchase conversions automatically.",
     category: "payments",
     categoryLabel: "Payments",
-    availability: "coming_soon",
+    availability: "functional",
     brandColor: "#2563EB",
   },
   {
@@ -131,7 +131,7 @@ export const INTEGRATION_REGISTRY: readonly IntegrationRegistryEntry[] = [
       "Connect NEDVIXCRM triggers and actions with Make scenarios and automated workflows.",
     category: "automation",
     categoryLabel: "Automation",
-    availability: "coming_soon",
+    availability: "functional",
     brandColor: "#6D00CC",
   },
   {
@@ -141,7 +141,7 @@ export const INTEGRATION_REGISTRY: readonly IntegrationRegistryEntry[] = [
       "Stream signed real-time CRM events to your own backend endpoints.",
     category: "developer",
     categoryLabel: "Developer",
-    availability: "coming_soon",
+    availability: "functional",
     brandColor: "#52525B",
     existingSettingsTab: "api",
   },

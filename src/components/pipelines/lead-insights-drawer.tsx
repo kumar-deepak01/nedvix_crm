@@ -29,11 +29,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { LeadTemperatureBadge, LeadScoreBadge } from "./lead-temperature-badge";
+import { CreatePaymentLinkDialog } from "@/components/integrations/create-payment-link-dialog";
 import { formatCurrency } from "@/lib/currency";
 import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import {
   Clock,
+  CreditCard,
   ExternalLink,
   Loader2,
   Pencil,
@@ -106,6 +108,7 @@ export function LeadInsightsDrawer({
   const [creatingFu, setCreatingFu] = useState(false);
   const [analyzingAi, setAnalyzingAi] = useState(false);
   const [decidingSuggestion, setDecidingSuggestion] = useState(false);
+  const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
 
   useEffect(() => {
     if (!deal || !open) return;
@@ -349,7 +352,29 @@ export function LeadInsightsDrawer({
                 Edit Deal
               </Button>
             )}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => setPaymentDialogOpen(true)}
+            >
+              <CreditCard className="size-3 mr-1" />
+              Payment Link
+            </Button>
           </div>
+          <CreatePaymentLinkDialog
+            open={paymentDialogOpen}
+            onOpenChange={setPaymentDialogOpen}
+            contactId={deal.contact_id}
+            contactName={deal.contact?.name ?? null}
+            contactPhone={deal.contact?.phone ?? null}
+            contactEmail={deal.contact?.email ?? null}
+            dealId={deal.id}
+            conversationId={deal.conversation_id}
+            defaultAmount={Number(deal.value || 1000) || 1000}
+            defaultDescription={deal.title}
+          />
         </SheetHeader>
 
         <div className="space-y-5 py-4 px-1">

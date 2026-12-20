@@ -1,0 +1,66 @@
+export const GOOGLE_SHEETS_CRM_FIELDS = [
+  "lead_id",
+  "contact_name",
+  "phone",
+  "email",
+  "lead_source",
+  "assigned_agent",
+  "pipeline",
+  "pipeline_stage",
+  "lead_temperature",
+  "lead_score",
+  "enquiry_date",
+  "last_activity",
+  "demo_request_status",
+  "appointment_date",
+  "followup_date",
+  "deal_value",
+  "admission_status",
+  "verified_payment_status",
+] as const;
+
+export const HUB_WEBHOOK_EVENTS = [
+  "contact.created",
+  "lead.created",
+  "lead.updated",
+  "lead.qualified",
+  "pipeline.stage_changed",
+  "lead.temperature_changed",
+  "conversation.goal_completed",
+  "appointment.booked",
+  "appointment.completed",
+  "payment.verified",
+  "deal.won",
+  "deal.lost",
+  "ai_call.completed",
+] as const;
+
+export const DEFAULT_VOICE_CALLING_TEMPLATE = {
+  request_id: "{{request_id}}",
+  agent_id: "{{agent_id}}",
+  phone_number: "{{phone_number}}",
+  customer_name: "{{contact_name}}",
+  language: "{{language}}",
+  metadata: {
+    lead_id: "{{lead_id}}",
+    contact_id: "{{contact_id}}",
+  },
+};
+
+export const DEFAULT_VOICE_CALLING_UI_CONFIG = {
+  integration_name: "AI Voice Calling",
+  connection_method: "custom_api",
+  provider_name: "Custom Voice AI",
+  call_api_url: "",
+  verify_url: "",
+  status_api_url: "",
+  auth_type: "bearer",
+  auth_header_name: "Authorization",
+  agent_id: "",
+  assistant_id: "",
+  caller_number: "",
+  default_language: "en",
+  default_timezone: "Asia/Kolkata",
+  timeout_ms: 10_000,
+  request_template: DEFAULT_VOICE_CALLING_TEMPLATE,
+};

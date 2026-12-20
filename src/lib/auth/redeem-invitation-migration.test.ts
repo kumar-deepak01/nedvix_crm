@@ -40,6 +40,14 @@ const tablesWithoutDomainData = new Set([
   "conversation_goal_completions",
   "conversion_rules",
   "conversion_business_events",
+  "integration_oauth_states",
+  "integration_sync_mappings",
+  "integration_payment_links",
+  "integration_click_attributions",
+  "ai_voice_calls",
+  "integration_automations",
+  "integration_action_logs",
+  "integration_calendar_watches",
 ]);
 
 function accountScopedTables(): Set<string> {

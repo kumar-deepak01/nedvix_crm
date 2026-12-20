@@ -52,6 +52,7 @@ import {
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 import { maybeAutoAssignConversation } from '@/lib/whatsapp/auto-assign'
 import { processInboundLeadIntelligence } from '@/lib/pipelines/lead-processor'
+import { scheduleAiVoiceCallForEnquiry } from '@/lib/integrations/ai-voice/service'
 
 // The `after()` callback in POST runs within this route's max duration.
 // Inbound processing can fan out to per-media Meta verification calls, so
@@ -1299,6 +1300,22 @@ async function processMessage(
           receivedAt,
         }).catch((err) => {
           console.warn('[lead-intel] hook failed (continuing):', err)
+        })
+      : Promise.resolve(),
+    typeof scheduleAiVoiceCallForEnquiry === 'function'
+      ? scheduleAiVoiceCallForEnquiry({
+          admin: supabaseAdmin(),
+          accountId,
+          contactId: contactRecord.id,
+          conversationId: conversation.id,
+          phoneNumber: contactRecord.phone,
+          contactName: contactRecord.name || identityDisplayName(identity) || 'WhatsApp Lead',
+          consentVerified: Boolean((contactRecord as { calling_consent?: boolean }).calling_consent),
+          consentSource: (contactRecord as { calling_consent_source?: string | null }).calling_consent_source ?? 'whatsapp_enquiry',
+          doNotCall: Boolean((contactRecord as { do_not_call?: boolean }).do_not_call),
+          enquiryAt: new Date(receivedAt),
+        }).catch((err) => {
+          console.warn('[ai-voice] enquiry schedule hook failed (continuing):', err)
         })
       : Promise.resolve(),
   ])

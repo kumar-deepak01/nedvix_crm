@@ -5,6 +5,11 @@ import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { processLeadLifecycleEvent } from "@/lib/pipelines/event-hooks";
 import { dispatchAppointmentMilestoneConversion } from "@/lib/integrations/meta-ads/triggers";
 import {
+  syncCrmAppointmentToGoogleCalendar,
+  deleteGoogleCalendarEvent,
+} from "@/lib/integrations/google-calendar/service";
+import { dispatchIntegrationEvent } from "@/lib/integrations/core/event-dispatcher";
+import {
   assertCalendarEntitlement,
   EntitlementDeniedError,
 } from "./entitlements";
@@ -1081,6 +1086,61 @@ export async function createEventWithPolicy(
     }
   }
 
+  // Non-blocking Google Calendar + Hub event sync
+  try {
+    const admin = supabaseAdmin();
+    const gcalRes = await syncCrmAppointmentToGoogleCalendar({
+      admin,
+      accountId: ctx.accountId,
+      appointment: {
+        id: created.id,
+        title: created.title,
+        description: created.description,
+        start_at: created.start_at,
+        end_at: created.end_at,
+        timezone: created.timezone,
+        assigned_user_id: created.assigned_user_id,
+        meeting_link: created.meeting_link,
+      },
+    });
+    if (gcalRes.ok && (gcalRes.externalEventId || gcalRes.meetLink)) {
+      const patch: Record<string, unknown> = {};
+      if (gcalRes.externalEventId) {
+        patch.external_calendar_event_id = gcalRes.externalEventId;
+      }
+      if (gcalRes.meetLink && !created.meeting_link) {
+        patch.meeting_link = gcalRes.meetLink;
+        created.meeting_link = gcalRes.meetLink;
+      }
+      if (Object.keys(patch).length > 0) {
+        await admin
+          .from("calendar_events")
+          .update(patch)
+          .eq("id", created.id)
+          .eq("account_id", ctx.accountId);
+      }
+    }
+    void dispatchIntegrationEvent({
+      admin,
+      accountId: ctx.accountId,
+      eventType: "appointment.booked",
+      entityType: "appointment",
+      entityId: created.id,
+      contactId: created.contact_id,
+      conversationId: created.conversation_id,
+      dealId: created.deal_id,
+      record: {
+        appointment_id: created.id,
+        title: created.title,
+        appointment_date: created.start_at,
+        demo_request_status: created.status,
+        meeting_link: created.meeting_link ?? "",
+      },
+    }).catch(() => {});
+  } catch (err) {
+    console.warn("[google-calendar] create sync failed (non-blocking):", err);
+  }
+
   const [enriched] = await enrichEvents(ctx, [created]);
   return {
     event: enriched,
@@ -1315,6 +1375,76 @@ export async function updateEvent(
         milestone: "demo_attended",
       }).catch(() => {});
     }
+  }
+
+  // Non-blocking Google Calendar + Hub event sync
+  try {
+    const admin = supabaseAdmin();
+    const extId = (updated as CalendarEvent & { external_calendar_event_id?: string | null })
+      .external_calendar_event_id;
+    if (updated.status === "cancelled" && extId) {
+      await deleteGoogleCalendarEvent({
+        admin,
+        accountId: ctx.accountId,
+        appointmentId: updated.id,
+        externalEventId: extId,
+      });
+    } else if (updated.status !== "cancelled") {
+      const gcalRes = await syncCrmAppointmentToGoogleCalendar({
+        admin,
+        accountId: ctx.accountId,
+        appointment: {
+          id: updated.id,
+          title: updated.title,
+          description: updated.description,
+          start_at: updated.start_at,
+          end_at: updated.end_at,
+          timezone: updated.timezone,
+          assigned_user_id: updated.assigned_user_id,
+          meeting_link: updated.meeting_link,
+          external_calendar_event_id: extId ?? null,
+        },
+      });
+      if (gcalRes.ok && gcalRes.externalEventId && !extId) {
+        await admin
+          .from("calendar_events")
+          .update({
+            external_calendar_event_id: gcalRes.externalEventId,
+            ...(gcalRes.meetLink && !updated.meeting_link
+              ? { meeting_link: gcalRes.meetLink }
+              : {}),
+          })
+          .eq("id", updated.id)
+          .eq("account_id", ctx.accountId);
+      }
+    }
+
+    const hubEventType =
+      updated.status === "cancelled"
+        ? "appointment.cancelled"
+        : updated.status === "completed"
+          ? "appointment.completed"
+          : "appointment.rescheduled";
+
+    void dispatchIntegrationEvent({
+      admin,
+      accountId: ctx.accountId,
+      eventType: hubEventType,
+      entityType: "appointment",
+      entityId: updated.id,
+      contactId: updated.contact_id,
+      conversationId: updated.conversation_id,
+      dealId: updated.deal_id,
+      idempotencySuffix: updated.updated_at,
+      record: {
+        appointment_id: updated.id,
+        title: updated.title,
+        appointment_date: updated.start_at,
+        demo_request_status: updated.status,
+      },
+    }).catch(() => {});
+  } catch (err) {
+    console.warn("[google-calendar] update sync failed (non-blocking):", err);
   }
 
   const [enriched] = await enrichEvents(ctx, [updated]);

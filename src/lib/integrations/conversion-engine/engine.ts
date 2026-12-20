@@ -3,6 +3,8 @@ import {
   recordAndDeliverMetaConversion,
   type VerifiedPaymentEvidence,
 } from "@/lib/integrations/meta-ads/delivery";
+import { uploadGoogleAdsClickConversion } from "@/lib/integrations/google-ads/service";
+import { dispatchIntegrationEvent } from "@/lib/integrations/core/event-dispatcher";
 import {
   CRM_MILESTONE_CATALOG,
   normalizeMetaAdsConfig,
@@ -192,8 +194,72 @@ export async function evaluateAndDispatchConversion(
               (rule.provider_event_name as MetaMessagingEventName) || null,
             eventTime,
           });
+        } else if (
+          rule.provider === "google_ads" &&
+          rule.delivery_mode === "automatic"
+        ) {
+          await uploadGoogleAdsClickConversion({
+            admin,
+            accountId,
+            contactId,
+            milestone,
+            conversionValue: verifiedPayment?.amount ?? dealValue ?? undefined,
+            currencyCode: verifiedPayment?.currency ?? currency ?? undefined,
+            orderId:
+              verifiedPayment?.transactionId ??
+              dealId ??
+              appointmentId ??
+              `${contactId}:${milestone}`,
+            eventTime,
+          });
         }
       }
+
+      // Independent Google Ads & Hub event dispatch (never gated on Meta Ads)
+      void uploadGoogleAdsClickConversion({
+        admin,
+        accountId,
+        contactId,
+        milestone,
+        conversionValue: verifiedPayment?.amount ?? dealValue ?? undefined,
+        currencyCode: verifiedPayment?.currency ?? currency ?? undefined,
+        orderId:
+          verifiedPayment?.transactionId ??
+          dealId ??
+          appointmentId ??
+          `${contactId}:${milestone}`,
+        eventTime,
+      }).catch(() => {});
+
+      const hubEvent =
+        sourceType === "ai_goal"
+          ? "conversation.goal_completed"
+          : sourceType === "verified_payment"
+            ? "payment.verified"
+            : sourceType === "deal_won"
+              ? "deal.won"
+              : sourceType === "pipeline_stage"
+                ? "pipeline.stage_changed"
+                : "lead.qualified";
+      void dispatchIntegrationEvent({
+        admin,
+        accountId,
+        eventType: hubEvent,
+        entityType: dealId ? "deal" : "contact",
+        entityId: dealId || contactId,
+        contactId,
+        conversationId,
+        dealId,
+        pipelineId,
+        stageId,
+        idempotencySuffix: verifiedPayment?.transactionId || undefined,
+        record: {
+          lead_id: dealId ?? contactId,
+          milestone,
+          deal_value: verifiedPayment?.amount ?? dealValue ?? "",
+          verified_payment_status: verifiedPayment ? "paid" : "",
+        },
+      }).catch(() => {});
 
       return {
         evaluatedRules: ruleList.length,
@@ -204,26 +270,78 @@ export async function evaluateAndDispatchConversion(
     }
 
     // Fallback to Meta Ads integration milestone settings when no custom
-    // conversion_rules rows override this source.
-    const delivery = await recordAndDeliverMetaConversion({
+    // conversion_rules rows override this source. Also independently dispatch
+    // Google Ads & Hub events so they work even when Meta Ads is disconnected.
+    const [delivery, gadsRes] = await Promise.all([
+      recordAndDeliverMetaConversion({
+        admin,
+        accountId,
+        milestone,
+        contactId,
+        conversationId,
+        dealId,
+        appointmentId,
+        dealValue,
+        currency,
+        verifiedPayment,
+        eventTime,
+      }),
+      uploadGoogleAdsClickConversion({
+        admin,
+        accountId,
+        contactId,
+        milestone,
+        conversionValue: verifiedPayment?.amount ?? dealValue ?? undefined,
+        currencyCode: verifiedPayment?.currency ?? currency ?? undefined,
+        orderId:
+          verifiedPayment?.transactionId ??
+          dealId ??
+          appointmentId ??
+          `${contactId}:${milestone}`,
+        eventTime,
+      }),
+    ]);
+
+    const hubEvent =
+      sourceType === "ai_goal"
+        ? "conversation.goal_completed"
+        : sourceType === "verified_payment"
+          ? "payment.verified"
+          : sourceType === "deal_won"
+            ? "deal.won"
+            : sourceType === "pipeline_stage"
+              ? "pipeline.stage_changed"
+              : "lead.qualified";
+
+    void dispatchIntegrationEvent({
       admin,
       accountId,
-      milestone,
+      eventType: hubEvent,
+      entityType: dealId ? "deal" : "contact",
+      entityId: dealId || contactId,
       contactId,
       conversationId,
       dealId,
-      appointmentId,
-      dealValue,
-      currency,
-      verifiedPayment,
-      eventTime,
-    });
+      pipelineId,
+      stageId,
+      idempotencySuffix: verifiedPayment?.transactionId || undefined,
+      record: {
+        lead_id: dealId ?? contactId,
+        milestone,
+        deal_value: verifiedPayment?.amount ?? dealValue ?? "",
+        verified_payment_status: verifiedPayment ? "paid" : "",
+      },
+    }).catch(() => {});
 
     return {
       evaluatedRules: 0,
-      matchedRules: delivery.queued ? 1 : 0,
-      dispatched: delivery.delivered,
-      reason: delivery.reason,
+      matchedRules: delivery.queued || gadsRes.delivered ? 1 : 0,
+      dispatched: delivery.delivered || gadsRes.delivered,
+      reason: delivery.delivered
+        ? delivery.reason
+        : gadsRes.delivered
+          ? "GOOGLE_ADS_UPLOADED"
+          : delivery.reason,
     };
   } catch (err) {
     console.warn("[conversion-engine] evaluation failed:", err);
