@@ -2017,7 +2017,8 @@
       "deals": "딜 & 통화",
       "inbox": "인박스",
       "members": "팀원",
-      "api": "API 키"
+      "api": "API 키",
+      "integrations": "연동"
     },
     "groups": {
       "account": "계정",

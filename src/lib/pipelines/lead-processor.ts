@@ -8,6 +8,30 @@ import type {
 } from '@/types'
 import { evaluateClassificationRules } from './rules-engine'
 import { createFollowupSafe, scheduleLeadJob } from './followups'
+import { dispatchDealMilestoneConversion } from '@/lib/integrations/meta-ads/triggers'
+import {
+  applyAchievedConversationGoal,
+  evaluateConversationGoals,
+  type ConversationGoalRow,
+} from '@/lib/integrations/conversion-engine/goals'
+import { evaluateAndDispatchConversion } from '@/lib/integrations/conversion-engine/engine'
+
+async function safeLoadConversationGoals(
+  admin: SupabaseClient,
+  accountId: string,
+): Promise<ConversationGoalRow[]> {
+  try {
+    const { data, error } = await admin
+      .from('conversation_goals')
+      .select('*')
+      .eq('account_id', accountId)
+      .eq('is_enabled', true)
+    if (error || !Array.isArray(data)) return []
+    return data as ConversationGoalRow[]
+  } catch {
+    return []
+  }
+}
 import { resolveLeadNotificationRecipients, sendLeadNotification } from './notifications'
 import { processLeadLifecycleEvent } from './event-hooks'
 import { enqueueAiClassificationWindow } from './ai-classifier'
@@ -253,8 +277,8 @@ export async function processInboundLeadIntelligence(
       return { status: 'processed', dealId: deal.id }
     }
 
-    // 4. Load rules, pipeline stages, and prior rule-application history in parallel
-    const [rulesRes, stagesRes, histRes] = await Promise.all([
+    // 4. Load rules, pipeline stages, prior rule-application history, and active goals in parallel
+    const [rulesRes, stagesRes, histRes, activeGoals] = await Promise.all([
       admin
         .from('lead_intelligence_rules')
         .select('*')
@@ -272,6 +296,7 @@ export async function processInboundLeadIntelligence(
         .eq('account_id', accountId)
         .eq('deal_id', deal.id)
         .not('matched_rule_id', 'is', null),
+      safeLoadConversationGoals(admin, accountId),
     ])
 
     const rules = (rulesRes.data ?? []) as LeadIntelligenceRule[]
@@ -435,6 +460,20 @@ export async function processInboundLeadIntelligence(
         classification_source: 'rule',
         reason: evalRes.explanation,
       })
+
+      if (nextStageId && nextStageId !== deal.stage_id) {
+        void dispatchDealMilestoneConversion({
+          admin,
+          accountId,
+          contactId: args.contactId,
+          conversationId: args.conversationId,
+          dealId: deal.id,
+          stageId: nextStageId,
+          dealStatus: deal.status ?? 'open',
+          dealValue: deal.value ?? null,
+          currency: deal.currency ?? null,
+        }).catch(() => {})
+      }
     }
 
     // L3 Rule Actions on inbound message (follow-up creation, notifications, optional WA follow-up)
@@ -555,6 +594,62 @@ export async function processInboundLeadIntelligence(
         contactId: args.contactId,
         dedupeKey: `hot_lead:${deal.id}:${args.whatsappMessageId}`,
       })
+    }
+
+    // Evaluate organization Conversation Goals (hybrid context-aware, zero extra AI tokens)
+    if (activeGoals.length > 0 && !(settings.respect_manual_override && deal.manual_override)) {
+      try {
+        const { data: recentMsgs } = await admin
+          .from('messages')
+          .select('content')
+          .eq('conversation_id', args.conversationId)
+          .eq('direction', 'inbound')
+          .order('created_at', { ascending: false })
+          .limit(12)
+
+        const msgTexts = Array.isArray(recentMsgs)
+          ? [...recentMsgs]
+              .reverse()
+              .map((m) => (typeof m.content === 'string' ? m.content : ''))
+              .filter(Boolean)
+          : [args.messageText]
+        if (msgTexts.length === 0) msgTexts.push(args.messageText)
+
+        const goalEval = evaluateConversationGoals({
+          goals: activeGoals,
+          latestMessage: args.messageText,
+          conversationMessages: msgTexts,
+        })
+
+        for (const match of goalEval.matches) {
+          if (!match.matched) continue
+          const applied = await applyAchievedConversationGoal({
+            admin,
+            accountId,
+            deal,
+            match,
+          })
+          if (applied.applied && match.goal.conversion_eligible && match.goal.mode === 'automatic') {
+            await evaluateAndDispatchConversion({
+              admin,
+              accountId,
+              sourceType: 'ai_goal',
+              milestone: match.goal.crm_milestone,
+              contactId: args.contactId,
+              conversationId: args.conversationId,
+              dealId: deal.id,
+              goalId: match.goal.id,
+              pipelineId: deal.pipeline_id,
+              stageId: applied.movedStageId ?? deal.stage_id,
+              confidence: match.confidence,
+              dealValue: deal.value ?? null,
+              currency: deal.currency ?? null,
+            })
+          }
+        }
+      } catch (goalErr) {
+        console.warn('[conversion-engine] goal evaluation hook failed (continuing):', goalErr)
+      }
     }
 
     // L5 Optional AI Classification Window (Rule-Based Mode makes ZERO AI requests)

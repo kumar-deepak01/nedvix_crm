@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { requireRole, toErrorResponse } from '@/lib/auth/account'
+import { supabaseAdmin } from '@/lib/automations/admin-client'
+import { dispatchDealMilestoneConversion } from '@/lib/integrations/meta-ads/triggers'
 
 const patchDealSchema = z.object({
   lead_temperature: z.enum(['hot', 'warm', 'cold', 'unclassified']).optional(),
@@ -166,6 +168,23 @@ export async function PATCH(
               : 'Manual override released'
             : 'Lead classified manually'),
     })
+
+    if (
+      updated.stage_id !== existing.stage_id ||
+      (updated.status === 'won' && existing.status !== 'won')
+    ) {
+      void dispatchDealMilestoneConversion({
+        admin: supabaseAdmin(),
+        accountId: ctx.accountId,
+        contactId: updated.contact_id,
+        conversationId: updated.conversation_id,
+        dealId: updated.id,
+        stageId: updated.stage_id,
+        dealStatus: updated.status,
+        dealValue: updated.value,
+        currency: updated.currency,
+      }).catch(() => {})
+    }
 
     return NextResponse.json({ deal: updated })
   } catch (error) {

@@ -4,6 +4,8 @@ import { supabaseAdmin } from '@/lib/automations/admin-client'
 import { executeScheduledLeadJob, type ScheduledJobRow } from '@/lib/pipelines/followups'
 import { runFollowupReminderSweep, runLeadDecaySweep } from '@/lib/pipelines/aging-and-decay'
 import { recoverMissedInboundMessages } from '@/lib/pipelines/recovery'
+import { processPendingMetaConversionEvents } from '@/lib/integrations/meta-ads/delivery'
+import { processPendingBusinessEvents } from '@/lib/integrations/conversion-engine/engine'
 import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
 
 function safeEqual(aRaw: string | null, bRaw: string | undefined): boolean {
@@ -76,10 +78,12 @@ export async function GET(request: Request) {
       }
     }
 
-    const [decay, reminders, recovery] = await Promise.all([
+    const [decay, reminders, recovery, businessEvents, metaConversions] = await Promise.all([
       runLeadDecaySweep(db, now),
       runFollowupReminderSweep(db, now),
       recoverMissedInboundMessages(db, now),
+      processPendingBusinessEvents(db, now),
+      processPendingMetaConversionEvents(db, now),
     ])
 
     return NextResponse.json({
@@ -92,6 +96,8 @@ export async function GET(request: Request) {
       decay,
       reminders,
       recovery,
+      businessEvents,
+      metaConversions,
     })
   } catch (err) {
     return NextResponse.json(

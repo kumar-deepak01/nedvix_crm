@@ -2017,7 +2017,8 @@
       "deals": "Deals & currency",
       "inbox": "Inbox",
       "members": "Team members",
-      "api": "API keys"
+      "api": "API keys",
+      "integrations": "Integrations"
     },
     "groups": {
       "account": "Account",

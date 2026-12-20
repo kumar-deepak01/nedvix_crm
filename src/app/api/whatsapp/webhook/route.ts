@@ -16,6 +16,10 @@ import { findExistingContact, isUniqueViolation } from '@/lib/contacts/dedupe'
 import { reopenClosedConversation } from '@/lib/conversations/reopen'
 import { claimFirstInboundMessage } from '@/lib/conversations/first-inbound'
 import {
+  captureWhatsAppAdAttribution,
+  type WhatsAppReferralPayload,
+} from '@/lib/integrations/meta-ads/attribution'
+import {
   parseAppSecrets,
   verifyMetaWebhookSignatureWithSecrets,
   verifyTokenMatches,
@@ -114,6 +118,8 @@ interface WhatsAppMessage {
   button?: { text?: string; payload?: string }
   /** Present when the customer swipe-replies to one of our messages. */
   context?: { id: string }
+  /** Present when the customer arrives via a Click-to-WhatsApp ad. */
+  referral?: WhatsAppReferralPayload
   /**
    * Why Meta could not hand this message over. Set on a `type:
    * 'unsupported'` delivery — a view-once photo, a poll, a disappearing
@@ -1267,6 +1273,19 @@ async function processMessage(
       content_type: contentType,
       text: contentText,
     }),
+    message.referral && typeof captureWhatsAppAdAttribution === 'function'
+      ? captureWhatsAppAdAttribution({
+          admin: supabaseAdmin(),
+          accountId,
+          contactId: contactRecord.id,
+          conversationId: conversation.id,
+          whatsappMessageId: message.id,
+          referral: message.referral,
+          receivedAt: new Date(receivedAt),
+        }).catch((err) => {
+          console.warn('[meta-ads] webhook attribution hook failed (continuing):', err)
+        })
+      : Promise.resolve(),
     inboundText.trim() && typeof processInboundLeadIntelligence === 'function'
       ? processInboundLeadIntelligence({
           admin: supabaseAdmin(),

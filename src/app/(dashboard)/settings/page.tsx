@@ -19,7 +19,16 @@ import { FieldsAndTagsPanel } from '@/components/settings/fields-and-tags-panel'
 import { DealsSettings } from '@/components/settings/deals-settings';
 import { InboxSettings } from '@/components/settings/inbox-settings';
 import { MembersTab } from '@/components/settings/members-tab';
+import dynamic from 'next/dynamic';
 import { ApiKeysSettings } from '@/components/settings/api-keys-settings';
+
+const IntegrationsHub = dynamic(
+  () =>
+    import('@/components/settings/integrations/integrations-hub').then(
+      (m) => m.IntegrationsHub,
+    ),
+  { ssr: false },
+);
 import {
   resolveSection,
   type SettingsSection,
@@ -85,6 +94,7 @@ function SettingsPageInner() {
     deals: <DealsSettings />,
     members: <MembersTab />,
     api: <ApiKeysSettings />,
+    integrations: <IntegrationsHub />,
   };
 
   return (

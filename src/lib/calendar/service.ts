@@ -3,6 +3,7 @@ import { hasMinRole } from "@/lib/auth/roles";
 import { checkConversationAccess } from "@/lib/auth/conversation-access";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
 import { processLeadLifecycleEvent } from "@/lib/pipelines/event-hooks";
+import { dispatchAppointmentMilestoneConversion } from "@/lib/integrations/meta-ads/triggers";
 import {
   assertCalendarEntitlement,
   EntitlementDeniedError,
@@ -1063,6 +1064,21 @@ export async function createEventWithPolicy(
     } catch (hookErr) {
       console.warn("[lead-intel] calendar create hook failed:", hookErr);
     }
+
+    if (
+      created.contact_id &&
+      (created.status === "scheduled" || created.status === "confirmed")
+    ) {
+      void dispatchAppointmentMilestoneConversion({
+        admin: supabaseAdmin(),
+        accountId: ctx.accountId,
+        contactId: created.contact_id,
+        conversationId: created.conversation_id,
+        dealId: created.deal_id,
+        appointmentId: created.id,
+        milestone: "demo_booked",
+      }).catch(() => {});
+    }
   }
 
   const [enriched] = await enrichEvents(ctx, [created]);
@@ -1282,6 +1298,22 @@ export async function updateEvent(
       } catch (hookErr) {
         console.warn("[lead-intel] calendar update hook failed:", hookErr);
       }
+    }
+
+    if (
+      action === "status_changed" &&
+      updated.status === "completed" &&
+      updated.contact_id
+    ) {
+      void dispatchAppointmentMilestoneConversion({
+        admin: supabaseAdmin(),
+        accountId: ctx.accountId,
+        contactId: updated.contact_id,
+        conversationId: updated.conversation_id,
+        dealId: updated.deal_id,
+        appointmentId: updated.id,
+        milestone: "demo_attended",
+      }).catch(() => {});
     }
   }
 
