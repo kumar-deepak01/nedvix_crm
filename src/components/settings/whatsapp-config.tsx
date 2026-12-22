@@ -25,6 +25,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Switch } from '@/components/ui/switch';
 import { SettingsPanelHead } from './settings-panel-head';
 import { CoexistenceConnect } from './coexistence-connect';
+import { WhatsAppEmbeddedSignupCard } from './whatsapp-embedded-signup-card';
 import {
   Accordion,
   AccordionItem,
@@ -1301,6 +1302,14 @@ export function WhatsAppConfig() {
         {/* Additive Coexistence option side-by-side with Manual API */}
         <CoexistenceConnect
           onConnectionChanged={() => {
+            if (accountId) void fetchConfig(accountId);
+          }}
+        />
+
+        {/* Optional Meta Embedded Signup (Recommended) at the very bottom */}
+        <WhatsAppEmbeddedSignupCard
+          disabled={!canEditSettings}
+          onConnected={() => {
             if (accountId) void fetchConfig(accountId);
           }}
         />
