@@ -18,7 +18,7 @@ export async function resolveOrgBranding(
   const [accountRes, settingsRes] = await Promise.all([
     adminDb
       .from("accounts")
-      .select("id, name, default_currency, timezone")
+      .select("id, name, default_currency")
       .eq("id", accountId)
       .maybeSingle(),
     adminDb
@@ -30,7 +30,7 @@ export async function resolveOrgBranding(
 
   const accountName = accountRes.data?.name || "Organization";
   const defaultCurrency = accountRes.data?.default_currency || "INR";
-  const timezone = accountRes.data?.timezone || "Asia/Kolkata";
+  const timezone = "Asia/Kolkata";
 
   const raw = settingsRes.data as Partial<BillingSettings> | null;
   const settings: BillingSettings = {

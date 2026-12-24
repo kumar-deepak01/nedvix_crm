@@ -390,4 +390,170 @@ describe("Workforce API Security, Isolation, Rate Limits & Register Limits", () 
     );
     expect(pdfRes.status).toBe(403);
   });
+
+  it("allows first-time portal creation by workspace owner when portal is null", async () => {
+    mockRequireBillingPermission.mockResolvedValue({
+      ctx: {
+        accountId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        userId: "owner-1",
+        role: "owner",
+      },
+      permissions: new Set(["attendance.manage"]),
+    });
+
+    const insertSpy = vi.fn(() =>
+      builder({ data: { slug: "my-jee-mentor" }, error: null }),
+    );
+    let selectPortalFirst = true;
+    mockDb.from.mockImplementation((table: string) => {
+      if (table === "workforce_portals") {
+        if (selectPortalFirst) {
+          selectPortalFirst = false;
+          return builder({ data: null, error: null });
+        }
+        return { insert: insertSpy };
+      }
+      return builder({ data: null, error: null });
+    });
+
+    const { POST } = await import("@/app/api/workforce/route");
+    const res = await POST(
+      postWorkforce({
+        op: "configure",
+        slug: "my-jee-mentor",
+        active: true,
+        self_service: false,
+        weekly_off: 0,
+        revision: 0,
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(insertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        account_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        slug: "my-jee-mentor",
+        active: true,
+      }),
+    );
+  });
+
+  it("blocks unauthorized non-owner creation, cross-tenant account access, and existing portal slug mismatch", async () => {
+    const { POST } = await import("@/app/api/workforce/route");
+
+    // 1. Non-owner attempting first-time configure
+    mockRequireBillingPermission.mockResolvedValue({
+      ctx: {
+        accountId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        userId: "admin-1",
+        role: "admin",
+      },
+      permissions: new Set(["attendance.manage"]),
+    });
+    mockDb.from.mockImplementation(() => builder({ data: null, error: null }));
+    const nonOwnerRes = await POST(
+      postWorkforce({
+        op: "configure",
+        slug: "new-slug",
+        active: true,
+        self_service: false,
+        weekly_off: 0,
+        revision: 0,
+      }),
+    );
+    expect(nonOwnerRes.status).toBe(403);
+
+    // 2. Cross-tenant account mismatch
+    mockRequireBillingPermission.mockResolvedValue({
+      ctx: {
+        accountId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        userId: "owner-1",
+        role: "owner",
+      },
+      permissions: new Set(["attendance.manage"]),
+    });
+    const crossTenantRes = await POST(
+      postWorkforce({
+        op: "configure",
+        account: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        slug: "new-slug",
+        active: true,
+        self_service: false,
+        weekly_off: 0,
+        revision: 0,
+      }),
+    );
+    expect(crossTenantRes.status).toBe(403);
+
+    // 3. Existing portal slug mismatch
+    mockDb.from.mockImplementation((table: string) => {
+      if (table === "workforce_portals") {
+        return builder({
+          data: {
+            account_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            slug: "existing-portal",
+            active: true,
+            self_service: false,
+            weekly_off: 0,
+            revision: 1,
+          },
+          error: null,
+        });
+      }
+      return builder({ data: null, error: null });
+    });
+    const mismatchRes = await POST(
+      postWorkforce({
+        op: "configure",
+        slug: "different-slug",
+        active: true,
+        self_service: false,
+        weekly_off: 0,
+        revision: 1,
+      }),
+    );
+    expect(mismatchRes.status).toBe(403);
+  });
+});
+
+describe("resolveOrgBranding real accounts schema compatibility", () => {
+  it("selects only existing columns from accounts without calendar_settings and resolves actual workspace name", async () => {
+    const selectCalls: Array<{ table: string; cols: string }> = [];
+    const fakeDb = {
+      from: (table: string) => {
+        const b: Record<string, unknown> = {
+          select: (cols: string) => {
+            selectCalls.push({ table, cols });
+            return b;
+          },
+          eq: () => b,
+          maybeSingle: async () => {
+            if (table === "accounts") {
+              return {
+                data: {
+                  id: "acc-1",
+                  name: "My JEE Mentor",
+                  default_currency: "INR",
+                },
+                error: null,
+              };
+            }
+            return { data: null, error: null };
+          },
+        };
+        return b;
+      },
+    };
+
+    const { resolveOrgBranding } = await vi.importActual<
+      typeof import("@/lib/billing/branding")
+    >("@/lib/billing/branding");
+    const result = await resolveOrgBranding(fakeDb as never, "acc-1");
+
+    expect(result.accountName).toBe("My JEE Mentor");
+    expect(result.snapshot.business_name).toBe("My JEE Mentor");
+    expect(result.timezone).toBe("Asia/Kolkata");
+    expect(selectCalls.some((c) => c.table === "calendar_settings")).toBe(false);
+    const accSelect = selectCalls.find((c) => c.table === "accounts");
+    expect(accSelect?.cols).toBe("id, name, default_currency");
+  });
 });

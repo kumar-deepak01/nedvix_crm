@@ -100,7 +100,11 @@ export async function POST(req: NextRequest) {
       ]);
       if (p.error) throw p.error;
       const portal = p.data;
-      if ((b.slug && portal?.slug !== b.slug) || (b.account && b.account !== a))
+      const allowNewPortalSlug = op === "configure" && !portal && owner;
+      if (
+        (b.slug && !allowNewPortalSlug && portal?.slug !== b.slug) ||
+        (b.account && b.account !== a)
+      )
         return deny();
       if (op === "delegate") {
         if (!owner) return deny();

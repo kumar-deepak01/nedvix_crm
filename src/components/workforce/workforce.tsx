@@ -354,7 +354,13 @@ export function RegisterBoard({
         </form>
       )}
       {cfg && !p?.active && (
-        <p>Portal offline. Ask the owner to launch it under Employee Portal.</p>
+        <p>
+          {cfg.owner
+            ? p
+              ? "Your Employee Portal is currently paused. Check Active above and click Save settings to re-enable access."
+              : "Your Employee Portal is not launched yet. Enter a Portal ID above and click Launch portal to activate."
+            : "Portal offline. Ask the owner to launch it under Employee Portal."}
+        </p>
       )}
       {cfg && p?.active && (
         <>
