@@ -56,6 +56,14 @@ export async function POST(request: Request) {
       error?: string;
     }> = [];
 
+    // Keep just IDs pending. Bound rendering and upload memory even on a 200-slip run.
+    const pending: string[] = [];
+    async function flushDeliveries() {
+      await Promise.all(pending.splice(0).map(slipId => deliverSalarySlipViaWhatsApp({
+        org, adminDb, accountId: ctx.accountId, slipId, actorUserId: ctx.userId,
+      })));
+    }
+
     for (const entry of input.entries) {
       const { data: emp } = await adminDb
         .from("payroll_employees")
@@ -164,12 +172,8 @@ export async function POST(request: Request) {
       const shouldSendWa =
         input.send_whatsapp ?? org.settings.auto_send_salary_slip_whatsapp;
       if (shouldSendWa) {
-        await deliverSalarySlipViaWhatsApp({
-          adminDb,
-          accountId: ctx.accountId,
-          slipId: slip.id,
-          actorUserId: ctx.userId,
-        });
+        pending.push(slip.id);
+        if (pending.length >= 3) await flushDeliveries();
       }
 
       results.push({
@@ -179,6 +183,7 @@ export async function POST(request: Request) {
       });
     }
 
+    await flushDeliveries();
     return NextResponse.json({
       created: results.filter((r) => r.status === "created").length,
       skipped: results.filter((r) => r.status === "skipped_duplicate").length,

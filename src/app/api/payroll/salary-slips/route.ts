@@ -245,6 +245,7 @@ export async function POST(request: Request) {
     let whatsappDelivery = null;
     if (status === "issued" && org.settings.auto_send_salary_slip_whatsapp) {
       whatsappDelivery = await deliverSalarySlipViaWhatsApp({
+        org,
         adminDb,
         accountId: ctx.accountId,
         slipId: slip.id,

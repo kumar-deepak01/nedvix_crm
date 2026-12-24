@@ -12,8 +12,12 @@ import {
   SendMessageError,
 } from "@/lib/whatsapp/send-message";
 
+import { buildInvoiceFilename, generateInvoicePdf } from "@/lib/billing/pdf";
+import type { BillingInvoice } from "@/lib/billing/types";
+
 const shareSchema = z.object({
   confirmed: z.literal(true),
+  attach_pdf: z.boolean().default(false),
   contact_id: z.string().uuid().optional(),
   message_text: z.string().max(1500).optional(),
 });
@@ -38,7 +42,7 @@ export async function POST(
 
     const { data: invoice } = await adminDb
       .from("billing_invoices")
-      .select("id, invoice_number, customer_name, contact_id, grand_total, balance_due, currency, due_date, status")
+      .select("*, items:billing_invoice_items(*)")
       .eq("id", invoiceId)
       .eq("account_id", ctx.accountId)
       .maybeSingle();
@@ -80,14 +84,28 @@ export async function POST(
       parsed.data.message_text?.trim() ||
       `Hello ${invoice.customer_name}, here is your invoice ${invoice.invoice_number} for ${formatMoney(Number(invoice.grand_total), invoice.currency)} (Balance due: ${formatMoney(Number(invoice.balance_due), invoice.currency)}, Due date: ${invoice.due_date}).`;
 
+    const attach = parsed.data.attach_pdf;
+    if (attach && (invoice.contact_id !== targetContactId ||
+        invoice.status === "draft" || invoice.status === "cancelled" ||
+        inboxCtx.accountId !== ctx.accountId || text.length > 1024)) {
+      return NextResponse.json(
+        { error: "Use a finalized invoice, its linked contact and a caption up to 1024 characters." },
+        { status: 400 },
+      );
+    }
     const result = await sendMessageToConversation(
       inboxCtx.supabase,
       ctx.accountId,
       {
         conversationId: conv.id,
-        messageType: "text",
+        messageType: attach ? "document" : "text",
         contentText: text,
       },
+      attach ? {
+        bytes: await generateInvoicePdf(invoice as unknown as BillingInvoice),
+        filename: buildInvoiceFilename(invoice),
+        contactId: targetContactId,
+      } : undefined,
     );
 
     await adminDb.from("billing_document_audit_logs").insert({
@@ -97,7 +115,7 @@ export async function POST(
       entity_id: invoiceId,
       action: "invoice.shared_whatsapp",
       actor_user_id: ctx.userId,
-      details: { conversation_id: conv.id, contact_id: targetContactId },
+      details: { attach_pdf: attach, conversation_id: conv.id, contact_id: targetContactId },
     });
 
     return NextResponse.json({ ok: true, messageId: result.messageId });

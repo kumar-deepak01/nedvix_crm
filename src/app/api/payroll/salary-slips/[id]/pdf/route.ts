@@ -30,10 +30,12 @@ export async function GET(
       return new Response("Salary slip not found", { status: 404 });
     }
 
-    const org = await resolveOrgBranding(adminDb, ctx.accountId);
+    const fallback = slip.status !== "draft" && slip.branding_snapshot?.business_name?.trim()
+      ? undefined
+      : (await resolveOrgBranding(adminDb, ctx.accountId)).snapshot;
     const pdfBytes = await generateSalarySlipPdf(
       slip as unknown as PayrollSalarySlip,
-      org.snapshot,
+      fallback,
     );
     const filename = buildSalarySlipFilename(
       slip as {

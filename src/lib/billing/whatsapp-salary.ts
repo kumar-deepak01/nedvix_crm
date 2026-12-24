@@ -1,7 +1,7 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import {
-  sendMediaMessage,
-  sendTemplateMessage,
+  uploadWhatsAppPdf,
+  sendWhatsAppPdf,
 } from "@/lib/whatsapp/meta-api";
 import { requireWorkspaceWhatsAppToken } from "@/lib/whatsapp/require-token";
 import { resolveOrgBranding } from "./branding";
@@ -30,6 +30,7 @@ export async function deliverSalarySlipViaWhatsApp(params: {
   slipId: string;
   actorUserId: string;
   isRetry?: boolean;
+  org?: Awaited<ReturnType<typeof resolveOrgBranding>>;
 }): Promise<SalarySlipWhatsAppResult> {
   const { adminDb, accountId, slipId, actorUserId, isRetry } = params;
 
@@ -105,7 +106,7 @@ export async function deliverSalarySlipViaWhatsApp(params: {
     }
   }
 
-  const org = await resolveOrgBranding(adminDb, accountId);
+  const org = params.org ?? await resolveOrgBranding(adminDb, accountId);
   const templateName = org.settings.salary_slip_template_name?.trim() || null;
 
   // Insert queued delivery row first for idempotency & auditability
@@ -136,15 +137,14 @@ export async function deliverSalarySlipViaWhatsApp(params: {
   }
 
   try {
-    const waCreds = await requireWorkspaceWhatsAppToken(accountId, adminDb);
+    const [waCreds, pdfBytes] = await Promise.all([
+      requireWorkspaceWhatsAppToken(accountId, adminDb),
+      generateSalarySlipPdf(slip as unknown as PayrollSalarySlip, org.snapshot),
+    ]);
     if (!waCreds?.accessToken || !waCreds?.phoneNumberId) {
       throw new Error("Workspace WhatsApp integration is not configured.");
     }
 
-    const pdfBytes = await generateSalarySlipPdf(
-      slip as unknown as PayrollSalarySlip,
-      org.snapshot,
-    );
     const filename = buildSalarySlipFilename(
       slip as {
         pay_month: number;
@@ -154,53 +154,24 @@ export async function deliverSalarySlipViaWhatsApp(params: {
       },
     );
 
-    const objectPath = `${accountId}/salary-slips/${slipId}.pdf`;
-    const { error: upErr } = await adminDb.storage
-      .from("billing-assets")
-      .upload(objectPath, pdfBytes, {
-        contentType: "application/pdf",
-        upsert: true,
-      });
-    if (upErr) {
-      throw new Error(upErr.message || "Failed to stage salary slip PDF.");
-    }
-
-    const { data: signed, error: signErr } = await adminDb.storage
-      .from("billing-assets")
-      .createSignedUrl(objectPath, 3600);
-    if (signErr || !signed?.signedUrl) {
-      throw new Error(signErr?.message || "Failed to sign salary slip PDF URL.");
-    }
-
+    const sender = { phoneNumberId: waCreds.phoneNumberId, accessToken: waCreds.accessToken };
+    const mediaId = await uploadWhatsAppPdf(sender, pdfBytes, filename);
     const monthLabel = new Date(
       slip.pay_year,
       (slip.pay_month || 1) - 1,
       1,
     ).toLocaleString("en-US", { month: "long", year: "numeric" });
 
-    let providerMessageId: string | null = null;
-
-    if (templateName) {
-      const tplRes = await sendTemplateMessage({
-        phoneNumberId: waCreds.phoneNumberId,
-        accessToken: waCreds.accessToken,
-        to: recipientPhone,
-        templateName,
-        params: [employee.full_name, monthLabel],
-      });
-      providerMessageId = tplRes.messageId ?? null;
-    } else {
-      const docRes = await sendMediaMessage({
-        phoneNumberId: waCreds.phoneNumberId,
-        accessToken: waCreds.accessToken,
-        to: recipientPhone,
-        kind: "document",
-        link: signed.signedUrl,
-        caption: `Salary slip for ${monthLabel} (${slip.slip_number})`,
-        filename,
-      });
-      providerMessageId = docRes.messageId ?? null;
-    }
+    const { messageId: providerMessageId } = await sendWhatsAppPdf({
+      ...sender,
+      to: recipientPhone,
+      mediaId,
+      filename,
+      template: templateName
+        ? { name: templateName, employee: employee.full_name, period: monthLabel }
+        : undefined,
+      caption: `Salary slip for ${monthLabel} (${slip.slip_number})`,
+    });
 
     const nowIso = new Date().toISOString();
     await Promise.all([

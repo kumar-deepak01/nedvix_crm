@@ -29,6 +29,7 @@ export function WhatsAppShareInvoiceModal({
       ? `Hello ${invoice.customer_name}, here is your invoice ${invoice.invoice_number} for ${formatMoney(invoice.grand_total, invoice.currency)} (Balance due: ${formatMoney(invoice.balance_due, invoice.currency)}, Due date: ${invoice.due_date}).`
       : "",
   );
+  const [attach, setAttach] = useState(false);
   const [sending, setSending] = useState(false);
 
   if (!invoice) return null;
@@ -42,13 +43,14 @@ export function WhatsAppShareInvoiceModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           confirmed: true,
+          attach_pdf: attach,
           contact_id: invoice.contact_id ?? undefined,
           message_text: message.trim(),
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "WhatsApp share failed");
-      toast.success("Invoice summary sent via WhatsApp.");
+      toast.success(attach ? "Invoice PDF sent via WhatsApp." : "Invoice summary sent via WhatsApp.");
       onOpenChange(false);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to share via WhatsApp");
@@ -79,13 +81,23 @@ export function WhatsAppShareInvoiceModal({
             value={message}
             onChange={(e) => setMessage(e.target.value)}
           />
+          {invoice.status !== "draft" && invoice.status !== "cancelled" && (
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={attach} disabled={sending}
+                onChange={(event) => setAttach(event.target.checked)} />
+              Attach invoice PDF
+            </label>
+          )}
+          {attach && message.trim().length > 1024 && (
+            <p role="alert">Shorten the PDF caption to 1024 characters.</p>
+          )}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
               Cancel
             </Button>
             <Button
               type="button"
-              disabled={!invoice.contact_id || sending}
+              disabled={!invoice.contact_id || sending || (attach && message.trim().length > 1024)}
               onClick={() => void handleSend()}
             >
               <Send className="mr-1.5 h-3.5 w-3.5" />

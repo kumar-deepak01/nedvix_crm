@@ -1299,3 +1299,63 @@ export async function downloadMedia(
   const buffer = Buffer.from(await response.arrayBuffer())
   return { buffer, contentType }
 }
+
+// Generated documents live only in the current request and the recipient's
+// WhatsApp account infrastructure. Never stage them at a public URL.
+type PdfSender = { phoneNumberId: string; accessToken: string }
+
+export async function uploadWhatsAppPdf(
+  sender: PdfSender,
+  bytes: Uint8Array,
+  filename: string,
+): Promise<string> {
+  const form = new FormData()
+  form.set('messaging_product', 'whatsapp')
+  form.set('type', 'application/pdf')
+  form.set('file', new Blob([new Uint8Array(bytes)], { type: 'application/pdf' }), filename)
+  const res = await fetch(`${META_API_BASE}/${sender.phoneNumberId}/media`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${sender.accessToken}` },
+    body: form,
+    signal: AbortSignal.timeout(20000),
+  })
+  if (!res.ok) await throwMetaError(res, 'WhatsApp PDF upload failed')
+  const result = await res.json()
+  if (typeof result?.id !== 'string' || !result.id.trim()) {
+    throw new Error('WhatsApp did not return a PDF media ID.')
+  }
+  return result.id
+}
+
+export async function sendWhatsAppPdf(args: PdfSender & {
+  to: string
+  mediaId: string
+  filename: string
+  caption?: string
+  template?: { name: string; employee: string; period: string }
+}): Promise<MetaSendResult> {
+  const document = { id: args.mediaId, filename: args.filename }
+  const tpl = args.template
+  const payload = tpl ? {
+    type: 'template',
+    template: {
+      name: tpl.name,
+      language: { code: 'en_US' },
+      components: [
+        { type: 'header', parameters: [{ type: 'document', document }] },
+        { type: 'body', parameters: [tpl.employee, tpl.period].map(text => ({ type: 'text', text })) },
+      ],
+    },
+  } : { type: 'document', document: { ...document, caption: args.caption } }
+  const res = await fetch(`${META_API_BASE}/${args.phoneNumberId}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${args.accessToken}` },
+    body: JSON.stringify({ messaging_product: 'whatsapp', ...recipientFields(args.to), ...payload }),
+    signal: AbortSignal.timeout(20000),
+  })
+  if (!res.ok) await throwMetaError(res, 'WhatsApp document send failed')
+  const result = await res.json()
+  const messageId = result?.messages?.[0]?.id
+  if (typeof messageId !== 'string' || !messageId) throw new Error('WhatsApp did not confirm the document.')
+  return { messageId }
+}

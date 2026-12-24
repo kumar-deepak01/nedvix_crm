@@ -39,8 +39,8 @@ vi.mock("@/lib/whatsapp/require-token", () => ({
 }));
 
 vi.mock("@/lib/whatsapp/meta-api", () => ({
-  uploadMedia: (...args: unknown[]) => mockUploadMedia(...args),
-  sendMediaMessage: (...args: unknown[]) => mockSendMediaMessage(...args),
+  uploadWhatsAppPdf: (...args: unknown[]) => mockUploadMedia(...args),
+  sendWhatsAppPdf: (...args: unknown[]) => mockSendMediaMessage(...args),
   sendTemplateMessage: vi.fn(),
 }));
 

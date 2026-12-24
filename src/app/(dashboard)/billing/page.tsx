@@ -1512,6 +1512,7 @@ export default function BillingAndPayrollPage() {
 
       {shareInvoice && (
         <WhatsAppShareInvoiceModal
+          key={shareInvoice?.id ?? "closed"}
           invoice={shareInvoice}
           open={Boolean(shareInvoice)}
           onOpenChange={(v) => {

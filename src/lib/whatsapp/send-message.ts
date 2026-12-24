@@ -25,6 +25,8 @@ import {
   sendTextMessage,
   sendTemplateMessage,
   sendMediaMessage,
+  uploadWhatsAppPdf,
+  sendWhatsAppPdf,
   sendInteractiveButtons,
   sendInteractiveList,
   type MediaKind,
@@ -121,6 +123,7 @@ export interface SendMessageResult {
  * core calls this too, so validation can't be skipped.
  */
 export function validateSendMessageParams(params: {
+  hasInvoicePdf?: boolean;
   messageType: string;
   contentText?: string | null;
   mediaUrl?: string | null;
@@ -169,7 +172,7 @@ export function validateSendMessageParams(params: {
     }
   }
 
-  if (isMediaKind && !mediaUrl) {
+  if (isMediaKind && !mediaUrl && !(messageType === 'document' && params.hasInvoicePdf)) {
     throw new SendMessageError(
       'bad_request',
       `media_url is required for ${messageType} messages`,
@@ -195,7 +198,8 @@ export function validateSendMessageParams(params: {
 export async function sendMessageToConversation(
   db: SupabaseClient,
   accountId: string,
-  params: SendMessageParams
+  params: SendMessageParams,
+  invoicePdf?: { bytes: Uint8Array; filename: string; contactId: string },
 ): Promise<SendMessageResult> {
   const {
     conversationId,
@@ -223,6 +227,7 @@ export async function sendMessageToConversation(
   }
 
   validateSendMessageParams({
+    hasInvoicePdf: Boolean(invoicePdf),
     messageType,
     contentText,
     mediaUrl,
@@ -333,6 +338,20 @@ export async function sendMessageToConversation(
     sendLanguage = resolved.language;
   }
 
+  // Verify the linked contact before uploading. Confidential invoices
+  // must never fall back to an alternate number.
+  let invoiceMediaId: string | undefined;
+  if (invoicePdf) {
+    if (messageType !== 'document' || mediaUrl || contact?.id !== invoicePdf.contactId) {
+      throw new SendMessageError('bad_request', 'Invoice recipient mismatch', 400);
+    }
+    invoiceMediaId = await uploadWhatsAppPdf(
+      { phoneNumberId: config.phone_number_id, accessToken },
+      invoicePdf.bytes,
+      invoicePdf.filename,
+    );
+  }
+
   const attempt = async (phone: string): Promise<string> => {
     if (messageType === 'template') {
       const result = await sendTemplateMessage({
@@ -347,6 +366,16 @@ export async function sendMessageToConversation(
         contextMessageId,
       });
       return result.messageId;
+    }
+    if (invoicePdf && invoiceMediaId) {
+      return (await sendWhatsAppPdf({
+        phoneNumberId: config.phone_number_id,
+        accessToken,
+        to: phone,
+        mediaId: invoiceMediaId,
+        filename: invoicePdf.filename,
+        caption: contentText || undefined,
+      })).messageId;
     }
     if (isMediaKind) {
       const result = await sendMediaMessage({
@@ -407,7 +436,7 @@ export async function sendMessageToConversation(
   try {
     // Variants only make sense for a phone number — a BSUID is opaque
     // and has exactly one correct form, so it gets a single attempt.
-    const variants = hasValidPhone ? phoneVariants(sanitizedPhone) : [sendTarget];
+    const variants = hasValidPhone && !invoicePdf ? phoneVariants(sanitizedPhone) : [sendTarget];
     let lastError: unknown = null;
 
     for (const variant of variants) {

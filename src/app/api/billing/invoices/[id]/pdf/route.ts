@@ -27,10 +27,12 @@ export async function GET(
       return new Response("Invoice not found", { status: 404 });
     }
 
-    const org = await resolveOrgBranding(adminDb, ctx.accountId);
+    const fallback = invoice.status !== "draft" && invoice.branding_snapshot?.business_name?.trim()
+      ? undefined
+      : (await resolveOrgBranding(adminDb, ctx.accountId)).snapshot;
     const pdfBytes = await generateInvoicePdf(
       invoice as unknown as BillingInvoice,
-      org.snapshot,
+      fallback,
     );
     const filename = buildInvoiceFilename(invoice as { invoice_number: string; customer_name: string });
 

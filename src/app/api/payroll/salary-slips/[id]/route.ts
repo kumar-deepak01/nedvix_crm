@@ -114,6 +114,7 @@ export async function PATCH(
       const org = await resolveOrgBranding(adminDb, ctx.accountId);
       if (org.settings.auto_send_salary_slip_whatsapp) {
         whatsappResult = await deliverSalarySlipViaWhatsApp({
+          org,
           adminDb,
           accountId: ctx.accountId,
           slipId: id,
