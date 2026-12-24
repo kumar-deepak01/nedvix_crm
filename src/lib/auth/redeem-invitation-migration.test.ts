@@ -48,6 +48,21 @@ const tablesWithoutDomainData = new Set([
   "integration_automations",
   "integration_action_logs",
   "integration_calendar_watches",
+  "billing_settings",
+  "billing_items",
+  "billing_invoices",
+  "billing_invoice_items",
+  "billing_payments",
+  "payroll_employees",
+  "payroll_salary_components",
+  "payroll_salary_slips",
+  "payroll_salary_slip_items",
+  "billing_permissions",
+  "billing_document_audit_logs",
+  "billing_razorpay_configs",
+  "billing_payment_links",
+  "payroll_whatsapp_deliveries",
+  "payroll_payouts",
 ]);
 
 function accountScopedTables(): Set<string> {

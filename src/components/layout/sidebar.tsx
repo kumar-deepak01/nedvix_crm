@@ -19,6 +19,7 @@ import {
   LogOut,
   MessageSquare,
   Radio,
+  ReceiptText,
   Settings,
   Shield,
   User,
@@ -103,6 +104,7 @@ const navItems: NavItem[] = [
   { href: "/broadcasts", labelKey: "broadcasts", icon: Radio },
   { href: "/automations", labelKey: "automations", icon: Zap },
   { href: "/flows", labelKey: "flows", icon: Workflow, beta: true },
+  { href: "/billing", labelKey: "billingAndPayroll", icon: ReceiptText },
   { href: "/agents", labelKey: "aiAgents", icon: Bot },
 ];
 
