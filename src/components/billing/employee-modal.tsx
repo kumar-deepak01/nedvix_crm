@@ -2,7 +2,10 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { deriveOrgEmployeePrefix } from "@/lib/billing/calculations";
+import {
+  deriveOrgEmployeePrefix,
+  formatOrgEmployeeCode,
+} from "@/lib/billing/calculations";
 import {
   Dialog,
   DialogContent,
@@ -22,17 +25,21 @@ import type {
 export function EmployeeModal({
   employee,
   accountName,
+  nextEmployeeCode,
   open,
   onOpenChange,
   onSaved,
 }: {
   employee: PayrollEmployee | null;
   accountName?: string;
+  nextEmployeeCode?: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }) {
   const orgPrefix = deriveOrgEmployeePrefix(accountName);
+  const autoEmployeeCode =
+    nextEmployeeCode || formatOrgEmployeeCode(accountName, 101);
   const [customCodeEnabled, setCustomCodeEnabled] = useState(false);
   const [code, setCode] = useState(employee?.employee_code ?? "");
   const [fullName, setFullName] = useState(employee?.full_name ?? "");
@@ -135,7 +142,14 @@ export function EmployeeModal({
         <DialogHeader>
           <DialogTitle>{employee ? "Edit Employee" : "Add Employee"}</DialogTitle>
         </DialogHeader>
-        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
+        <form
+          onSubmit={handleSubmit}
+          autoComplete="off"
+          data-lpignore="true"
+          data-1p-ignore="true"
+          data-form-type="other"
+          className="space-y-4"
+        >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
               <div className="flex items-center justify-between">
@@ -157,18 +171,22 @@ export function EmployeeModal({
                 <Input
                   name="emp_code_no_autofill"
                   autoComplete="off"
-                  placeholder={`e.g. ${orgPrefix}101`}
+                  data-lpignore="true"
+                  data-1p-ignore="true"
+                  placeholder={`${orgPrefix}101`}
                   value={code}
                   disabled={Boolean(employee)}
                   onChange={(e) => setCode(e.target.value)}
                 />
               ) : (
                 <Input
-                  name="emp_code_auto"
+                  name="emp_code_readonly"
                   autoComplete="off"
+                  data-lpignore="true"
+                  data-1p-ignore="true"
                   readOnly
-                  value={`Auto-generated on save (${orgPrefix}101+)`}
-                  className="bg-muted/40 text-muted-foreground cursor-default"
+                  value={autoEmployeeCode}
+                  className="bg-muted/40 text-foreground font-medium cursor-default"
                 />
               )}
             </div>
@@ -348,8 +366,11 @@ export function EmployeeModal({
               </Label>
               <Input
                 type="password"
-                name="bank_acc_no_custom"
+                name="emp_bank_acct_val"
                 autoComplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-form-type="other"
                 placeholder={
                   employee ? "Enter to replace saved account" : "Account number"
                 }

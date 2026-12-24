@@ -1332,18 +1332,28 @@ export async function sendWhatsAppPdf(args: PdfSender & {
   mediaId: string
   filename: string
   caption?: string
-  template?: { name: string; employee: string; period: string }
+  template?:
+    | { name: string; language?: string; bodyParams: string[] }
+    | { name: string; employee: string; period: string }
 }): Promise<MetaSendResult> {
   const document = { id: args.mediaId, filename: args.filename }
   const tpl = args.template
+  const tplLanguage = tpl && 'language' in tpl && tpl.language ? tpl.language : 'en_US'
+  const tplParams = tpl
+    ? 'bodyParams' in tpl
+      ? tpl.bodyParams
+      : [tpl.employee, tpl.period]
+    : []
   const payload = tpl ? {
     type: 'template',
     template: {
       name: tpl.name,
-      language: { code: 'en_US' },
+      language: { code: tplLanguage },
       components: [
         { type: 'header', parameters: [{ type: 'document', document }] },
-        { type: 'body', parameters: [tpl.employee, tpl.period].map(text => ({ type: 'text', text })) },
+        ...(tplParams.length > 0
+          ? [{ type: 'body', parameters: tplParams.map(text => ({ type: 'text', text })) }]
+          : []),
       ],
     },
   } : { type: 'document', document: { ...document, caption: args.caption } }

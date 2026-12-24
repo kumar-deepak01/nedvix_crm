@@ -275,8 +275,13 @@ export function SalarySlipEditorModal({
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to create salary slip");
-      if (json.whatsapp_delivery?.status === "sent") {
-        toast.success("Salary slip generated and sent via WhatsApp.");
+      if (
+        json.whatsapp_delivery?.status === "submitted" ||
+        json.whatsapp_delivery?.status === "sent"
+      ) {
+        toast.success(
+          "Salary slip generated and submitted to WhatsApp (awaiting delivery confirmation).",
+        );
       } else if (json.whatsapp_delivery?.error) {
         toast.warning(
           `Salary slip generated, but WhatsApp delivery skipped/failed: ${json.whatsapp_delivery.error}`,

@@ -36,6 +36,12 @@ import type {
 } from "@/lib/billing/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { BillingSummaryCards } from "@/components/billing/summary-cards";
 import { InvoiceEditorModal } from "@/components/billing/invoice-editor-modal";
 import { RecordPaymentModal } from "@/components/billing/record-payment-modal";
@@ -123,7 +129,10 @@ export default function BillingAndPayrollPage() {
   const [tab, setTab] = useState<ActiveTab>("invoices");
 
   const [accountName, setAccountName] = useState("Organization");
+  const [nextEmployeeCode, setNextEmployeeCode] = useState<string | null>(null);
   const [currency, setCurrency] = useState("INR");
+  const [deliveryModalSlip, setDeliveryModalSlip] =
+    useState<PayrollSalarySlip | null>(null);
   const [permissions, setPermissions] = useState<BillingPermission[]>([]);
   const [branding, setBranding] = useState<BrandingSnapshot | null>(null);
   const [settings, setSettings] = useState<BillingSettings | null>(null);
@@ -218,6 +227,7 @@ export default function BillingAndPayrollPage() {
       }
 
       setAccountName(ovJson.account_name);
+      setNextEmployeeCode(ovJson.next_employee_code ?? null);
       setCurrency(ovJson.default_currency || "INR");
       setPermissions(ovJson.permissions || []);
       setBranding(ovJson.branding);
@@ -393,15 +403,37 @@ export default function BillingAndPayrollPage() {
     }
   }
 
-  async function handleSendSlipWhatsApp(slip: PayrollSalarySlip, isRetry: boolean) {
+  async function handleSendSlipWhatsApp(
+    slip: PayrollSalarySlip,
+    isRetry: boolean,
+    forceResend = false,
+  ) {
+    if (
+      forceResend &&
+      !window.confirm(
+        `The previous WhatsApp message for ${slip.slip_number} is still unconfirmed (${slip.whatsapp_delivery_status ?? "submitted"}). Resending may deliver a duplicate message to the employee. Continue?`,
+      )
+    ) {
+      return;
+    }
     const res = await fetch(`/api/payroll/salary-slips/${slip.id}/send-whatsapp`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ retry: isRetry }),
+      body: JSON.stringify({ retry: isRetry, force_resend: forceResend }),
     });
     const json = await res.json().catch(() => ({}));
     if (res.ok && json.result?.ok) {
-      toast.success("Salary slip sent via WhatsApp.");
+      const st = json.result.status;
+      if (st === "delivered" || st === "read") {
+        toast.info("Salary slip was already delivered to this employee.");
+      } else if (json.result.deduplicated) {
+        toast.info(`Salary slip is already ${st}.`);
+      } else {
+        toast.success(
+          "Salary slip submitted to WhatsApp (awaiting delivery confirmation).",
+        );
+      }
+      setDeliveryModalSlip(null);
       void loadAll();
     } else {
       toast.error(json.error || json.result?.error || "WhatsApp delivery failed.");
@@ -1101,12 +1133,33 @@ export default function BillingAndPayrollPage() {
                           <span className="rounded-full bg-muted px-2.5 py-0.5 font-medium">
                             {slip.status}
                           </span>
-                          {slip.whatsapp_delivery_status &&
-                            slip.whatsapp_delivery_status !== "not_sent" && (
-                              <span className="ml-1 rounded-full bg-primary/10 text-primary px-2 py-0.5 text-[10px] font-medium">
-                                WA: {slip.whatsapp_delivery_status}
-                              </span>
-                            )}
+                          {(() => {
+                            const waStatus =
+                              slip.whatsapp_delivery_status ?? "not_sent";
+                            const tone =
+                              waStatus === "delivered" || waStatus === "read"
+                                ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                                : waStatus === "failed"
+                                  ? "bg-red-500/10 text-red-700 dark:text-red-300"
+                                  : waStatus === "not_sent"
+                                    ? "bg-muted/70 text-muted-foreground"
+                                    : "bg-amber-500/10 text-amber-700 dark:text-amber-300";
+                            const label =
+                              waStatus === "not_sent"
+                                ? "Not Sent"
+                                : waStatus.charAt(0).toUpperCase() +
+                                  waStatus.slice(1);
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => setDeliveryModalSlip(slip)}
+                                title="Click to inspect WhatsApp delivery details"
+                                className={`ml-1 rounded-full px-2 py-0.5 text-[10px] font-medium hover:opacity-80 ${tone}`}
+                              >
+                                WA: {label}
+                              </button>
+                            );
+                          })()}
                         </td>
                         <td className="py-3.5 px-5 text-right">
                           <div className="inline-flex items-center gap-1">
@@ -1536,10 +1589,128 @@ export default function BillingAndPayrollPage() {
         <EmployeeModal
           employee={editingEmployee}
           accountName={accountName}
+          nextEmployeeCode={nextEmployeeCode}
           open={employeeModalOpen}
           onOpenChange={setEmployeeModalOpen}
           onSaved={() => void loadAll()}
         />
+      )}
+
+      {deliveryModalSlip && (
+        <Dialog
+          open={Boolean(deliveryModalSlip)}
+          onOpenChange={(v) => {
+            if (!v) setDeliveryModalSlip(null);
+          }}
+        >
+          <DialogContent className="sm:max-w-md">
+            <DialogHeader>
+              <DialogTitle>
+                WhatsApp Delivery · {deliveryModalSlip.slip_number}
+              </DialogTitle>
+            </DialogHeader>
+            {(() => {
+              const d = deliveryModalSlip.latest_delivery;
+              const st = deliveryModalSlip.whatsapp_delivery_status ?? "not_sent";
+              const fmtTs = (v?: string | null) =>
+                v ? new Date(v).toLocaleString("en-IN") : "—";
+              return (
+                <div className="space-y-3 text-xs">
+                  <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-1.5">
+                    <p>
+                      <span className="text-muted-foreground">Status: </span>
+                      <strong className="capitalize">
+                        {st.replace("_", " ")}
+                      </strong>
+                    </p>
+                    <p>
+                      <span className="text-muted-foreground">Template: </span>
+                      <span>{d?.template_name || "Direct PDF (24h window)"}</span>
+                    </p>
+                    <p>
+                      <span className="text-muted-foreground">Attempts: </span>
+                      <span>{d?.attempt_count ?? 0}</span>
+                    </p>
+                    <p>
+                      <span className="text-muted-foreground">Submitted: </span>
+                      <span>{fmtTs(d?.submitted_at ?? d?.created_at)}</span>
+                    </p>
+                    <p>
+                      <span className="text-muted-foreground">Sent: </span>
+                      <span>{fmtTs(d?.sent_at)}</span>
+                    </p>
+                    <p>
+                      <span className="text-muted-foreground">Delivered: </span>
+                      <span>{fmtTs(d?.delivered_at)}</span>
+                    </p>
+                    <p>
+                      <span className="text-muted-foreground">Read: </span>
+                      <span>{fmtTs(d?.read_at)}</span>
+                    </p>
+                  </div>
+
+                  {d?.error_message && (
+                    <div className="rounded-lg border border-red-200 bg-red-500/10 p-3 text-red-700 dark:text-red-300 space-y-1">
+                      <p className="font-semibold">
+                        Failure Reason
+                        {d.error_code ? ` (Meta Code ${d.error_code})` : ""}
+                      </p>
+                      <p>{d.error_message}</p>
+                    </div>
+                  )}
+
+                  <div className="flex justify-end gap-2 pt-1">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => setDeliveryModalSlip(null)}
+                    >
+                      Close
+                    </Button>
+                    {permissions.includes("payroll.share") &&
+                      deliveryModalSlip.status !== "draft" &&
+                      deliveryModalSlip.status !== "cancelled" &&
+                      st !== "delivered" &&
+                      st !== "read" && (
+                        <>
+                          {st === "failed" || st === "not_sent" ? (
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() =>
+                                void handleSendSlipWhatsApp(
+                                  deliveryModalSlip,
+                                  st === "failed",
+                                )
+                              }
+                            >
+                              {st === "failed" ? "Retry Delivery" : "Send Now"}
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() =>
+                                void handleSendSlipWhatsApp(
+                                  deliveryModalSlip,
+                                  true,
+                                  true,
+                                )
+                              }
+                            >
+                              Resend (Unconfirmed)
+                            </Button>
+                          )}
+                        </>
+                      )}
+                  </div>
+                </div>
+              );
+            })()}
+          </DialogContent>
+        </Dialog>
       )}
 
       {slipModalOpen && branding && settings && (

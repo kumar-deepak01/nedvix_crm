@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { getCurrentAccount } from "@/lib/auth/account";
 import { supabaseAdmin } from "@/lib/automations/admin-client";
 import { resolveOrgBranding } from "@/lib/billing/branding";
-import { roundMoney } from "@/lib/billing/calculations";
+import { formatOrgEmployeeCode, roundMoney } from "@/lib/billing/calculations";
 import {
   billingErrorResponse,
   BillingPermissionError,
@@ -97,10 +97,24 @@ export async function GET(request: Request) {
       }
     }
 
+    let nextEmployeeCode: string | null = null;
+    if (canPayroll) {
+      const { data: seqRow } = await adminDb
+        .from("billing_settings")
+        .select("employee_next_seq")
+        .eq("account_id", ctx.accountId)
+        .maybeSingle();
+      nextEmployeeCode = formatOrgEmployeeCode(
+        org.accountName,
+        seqRow?.employee_next_seq ?? 101,
+      );
+    }
+
     return NextResponse.json({
       account_name: org.accountName,
       default_currency: org.defaultCurrency,
       timezone: org.timezone,
+      next_employee_code: nextEmployeeCode,
       permissions: Array.from(permissions),
       branding: org.snapshot,
       settings: org.settings,

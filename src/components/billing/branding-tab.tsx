@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import type {
+  ApprovedDocumentTemplate,
   BillingSettings,
   BrandingSnapshot,
   DocumentTemplateStyle,
@@ -71,6 +72,10 @@ export function BrandingTab({
   const [slipTemplateName, setSlipTemplateName] = useState(
     initialSettings.salary_slip_template_name ?? "",
   );
+  const [templateSearch, setTemplateSearch] = useState("");
+  const [approvedTemplates, setApprovedTemplates] = useState<
+    ApprovedDocumentTemplate[]
+  >([]);
   const [prorationPolicy, setProrationPolicy] = useState<MonthlyProrationPolicy>(
     initialSettings.monthly_proration_policy ?? "calendar_days",
   );
@@ -93,6 +98,15 @@ export function BrandingTab({
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    void fetch("/api/billing/templates", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => {
+        if (Array.isArray(d?.templates)) {
+          setApprovedTemplates(d.templates as ApprovedDocumentTemplate[]);
+        }
+      })
+      .catch(() => undefined);
+
     if (!canEdit) return;
     void fetch("/api/billing/razorpay/config", { cache: "no-store" })
       .then((r) => r.json())
@@ -497,16 +511,76 @@ export function BrandingTab({
               <option value="working_days">Configured Working Days</option>
             </select>
           </div>
-          <div className="space-y-1 sm:col-span-2">
-            <Label className="text-xs">
-              Approved WhatsApp Template Name (Optional — recommended outside 24h window)
-            </Label>
-            <Input
-              disabled={!canEdit}
-              placeholder="e.g. monthly_salary_slip"
-              value={slipTemplateName}
-              onChange={(e) => setSlipTemplateName(e.target.value)}
-            />
+          <div className="space-y-2 sm:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label className="text-xs">
+                Approved WhatsApp Document Template (Optional — recommended outside 24h window)
+              </Label>
+              <span className="text-[11px] text-muted-foreground">
+                Synced from Settings → Message Templates
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <Input
+                disabled={!canEdit}
+                placeholder="Search approved document templates..."
+                value={templateSearch}
+                onChange={(e) => setTemplateSearch(e.target.value)}
+                className="h-9 text-xs"
+              />
+              <select
+                disabled={!canEdit}
+                value={slipTemplateName}
+                onChange={(e) => setSlipTemplateName(e.target.value)}
+                className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="">
+                  Direct PDF (no template — 24h session window only)
+                </option>
+                {approvedTemplates
+                  .filter(
+                    (tpl) =>
+                      !templateSearch.trim() ||
+                      tpl.name
+                        .toLowerCase()
+                        .includes(templateSearch.trim().toLowerCase()),
+                  )
+                  .map((tpl) => (
+                    <option key={tpl.id} value={tpl.name}>
+                      {tpl.name} ({tpl.language}) · APPROVED
+                    </option>
+                  ))}
+              </select>
+            </div>
+            {slipTemplateName && (() => {
+              const selected = approvedTemplates.find(
+                (t) => t.name === slipTemplateName,
+              );
+              if (!selected) return null;
+              return (
+                <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-1 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-foreground">
+                      {selected.name}
+                    </span>
+                    <span className="rounded-full bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[10px] font-medium">
+                      {selected.status}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {selected.language} · {selected.category}
+                    </span>
+                  </div>
+                  <p className="text-muted-foreground whitespace-pre-line">
+                    {selected.body_text}
+                  </p>
+                  {selected.footer_text && (
+                    <p className="text-[11px] text-muted-foreground/80">
+                      {selected.footer_text}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
           </div>
         </div>
       </div>
@@ -578,6 +652,10 @@ export function BrandingTab({
             <div className="space-y-1">
               <Label className="text-xs">Razorpay Key ID</Label>
               <Input
+                name="rzp_key_id_field"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 placeholder="rzp_live_..."
                 value={rzpKeyId}
                 onChange={(e) => setRzpKeyId(e.target.value)}
@@ -589,6 +667,10 @@ export function BrandingTab({
               </Label>
               <Input
                 type="password"
+                name="rzp_key_secret_field"
+                autoComplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 placeholder={rzpHasSecret ? "•••••••• (leave blank to keep)" : "Enter key secret"}
                 value={rzpKeySecret}
                 onChange={(e) => setRzpKeySecret(e.target.value)}
@@ -600,6 +682,10 @@ export function BrandingTab({
               </Label>
               <Input
                 type="password"
+                name="rzp_webhook_secret_field"
+                autoComplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 placeholder={rzpHasWebhookSecret ? "•••••••• (leave blank to keep)" : "Enter webhook secret"}
                 value={rzpWebhookSecret}
                 onChange={(e) => setRzpWebhookSecret(e.target.value)}
@@ -615,6 +701,10 @@ export function BrandingTab({
             <div className="space-y-1">
               <Label className="text-xs">RazorpayX Account #</Label>
               <Input
+                name="rzpx_account_num_field"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 placeholder="23232300..."
                 value={rzpXAccount}
                 onChange={(e) => setRzpXAccount(e.target.value)}
@@ -623,6 +713,10 @@ export function BrandingTab({
             <div className="space-y-1">
               <Label className="text-xs">RazorpayX Key ID</Label>
               <Input
+                name="rzpx_key_id_field"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 placeholder="rzp_live_..."
                 value={rzpXKeyId}
                 onChange={(e) => setRzpXKeyId(e.target.value)}
@@ -634,6 +728,10 @@ export function BrandingTab({
               </Label>
               <Input
                 type="password"
+                name="rzpx_key_secret_field"
+                autoComplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 placeholder={rzpXHasSecret ? "••••••••" : "Enter secret"}
                 value={rzpXKeySecret}
                 onChange={(e) => setRzpXKeySecret(e.target.value)}
@@ -643,6 +741,10 @@ export function BrandingTab({
               <Label className="text-xs">RazorpayX Webhook Secret</Label>
               <Input
                 type="password"
+                name="rzpx_webhook_secret_field"
+                autoComplete="new-password"
+                data-lpignore="true"
+                data-1p-ignore="true"
                 placeholder="••••••••"
                 value={rzpXWebhookSecret}
                 onChange={(e) => setRzpXWebhookSecret(e.target.value)}

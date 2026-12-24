@@ -33,6 +33,7 @@ import {
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
 import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { loadAiConfig } from '@/lib/ai/config'
+import { applyPayrollWhatsAppStatus } from '@/lib/billing/whatsapp-salary'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
   applyBroadcastRecipientStatus,
@@ -714,6 +715,19 @@ async function handleStatusUpdate(
     occurredAt: new Date(parseInt(status.timestamp) * 1000).toISOString(),
     failure,
   })
+
+  // 2b) Mirror onto payroll_whatsapp_deliveries via provider_message_id (best-effort)
+  try {
+    await applyPayrollWhatsAppStatus(supabaseAdmin(), {
+      wamid: status.id,
+      status: status.status,
+      occurredAt: metaTimestampToIso(status.timestamp) ?? new Date().toISOString(),
+      accountId,
+      failure,
+    })
+  } catch (err) {
+    console.debug('[webhook] applyPayrollWhatsAppStatus skipped:', err)
+  }
 
   // 3) Webhook fan-out for messages we store (inbox / API sends).
   //    Runs last so a slow subscriber can't delay the mirrors above.

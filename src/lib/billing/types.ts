@@ -25,6 +25,43 @@ export type InvoiceStatus =
 
 export type SalarySlipStatus = "draft" | "issued" | "paid" | "cancelled";
 
+export type PayrollWhatsAppDeliveryStatus =
+  | "not_sent"
+  | "queued"
+  | "submitted"
+  | "sent"
+  | "delivered"
+  | "read"
+  | "failed"
+  | "unconfirmed";
+
+export interface PayrollWhatsAppDeliveryRecord {
+  id: string;
+  slip_id: string;
+  recipient_phone: string;
+  template_name: string | null;
+  provider_message_id: string | null;
+  status: Exclude<PayrollWhatsAppDeliveryStatus, "not_sent">;
+  attempt_count: number;
+  error_code: string | null;
+  error_message: string | null;
+  submitted_at: string | null;
+  sent_at: string | null;
+  delivered_at: string | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface ApprovedDocumentTemplate {
+  id: string;
+  name: string;
+  language: string;
+  category: string;
+  status: string;
+  body_text: string;
+  footer_text: string | null;
+}
+
 export type DocumentTemplateStyle = "modern" | "classic" | "minimal";
 
 export type GstMode = "none" | "cgst_sgst" | "igst";
@@ -276,7 +313,8 @@ export interface PayrollSalarySlip {
   commission_amount?: number;
   overtime_amount?: number;
   advance_deduction?: number;
-  whatsapp_delivery_status?: "not_sent" | "queued" | "sent" | "delivered" | "failed";
+  whatsapp_delivery_status?: PayrollWhatsAppDeliveryStatus;
+  latest_delivery?: PayrollWhatsAppDeliveryRecord | null;
   created_at: string;
   updated_at: string;
   items?: Array<{

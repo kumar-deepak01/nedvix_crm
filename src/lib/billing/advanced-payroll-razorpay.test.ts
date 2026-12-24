@@ -2,7 +2,10 @@ import crypto from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { calculateFlexibleSalary } from "./calculations";
 import { verifyRazorpayHmacSignature } from "./razorpay";
-import { deliverSalarySlipViaWhatsApp } from "./whatsapp-salary";
+import {
+  applyPayrollWhatsAppStatus,
+  deliverSalarySlipViaWhatsApp,
+} from "./whatsapp-salary";
 
 const mockGetCurrentAccount = vi.fn();
 const mockIsAccountActive = vi.fn();
@@ -229,6 +232,161 @@ describe("Isolated WhatsApp Salary Slip Delivery", () => {
     expect(res.ok).toBe(true);
     expect(res.deduplicated).toBe(true);
     expect(mockSendMediaMessage).not.toHaveBeenCalled();
+  });
+
+  it("supports salary_credit_confirmation on paid slips with dynamic language & params, and marks submitted", async () => {
+    mockRequireToken.mockResolvedValue({
+      phoneNumberId: "pn-1",
+      accessToken: "wa-tok",
+    });
+    mockUploadMedia.mockResolvedValue("media-123");
+    mockSendMediaMessage.mockResolvedValue({ messageId: "wamid.sub.1" });
+
+    const fromSpy = vi.fn((table: string) => {
+      if (table === "payroll_salary_slips") {
+        return makeBuilder({
+          data: {
+            id: "slip-paid-1",
+            status: "paid",
+            slip_number: "SAL-1001",
+            pay_month: 12,
+            pay_year: 2026,
+            issue_date: "2026-12-24",
+            working_days: 30,
+            paid_days: 30,
+            lwp_days: 0,
+            gross_earnings: 25000,
+            total_deductions: 0,
+            net_pay: 25000,
+            payment_method: "bank_transfer",
+            employee_id: "emp-1",
+            employee_snapshot: { full_name: "Aarav Sharma", employee_code: "MJM101" },
+            branding_snapshot: { business_name: "My JEE Mentor" },
+            items: [],
+          },
+          error: null,
+        });
+      }
+      if (table === "payroll_employees") {
+        return makeBuilder({
+          data: {
+            id: "emp-1",
+            full_name: "Aarav Sharma",
+            whatsapp_country_code: "+91",
+            whatsapp_number: "9876543210",
+            whatsapp_consent: true,
+            whatsapp_verified: true,
+          },
+          error: null,
+        });
+      }
+      if (table === "payroll_whatsapp_deliveries") {
+        const b = makeBuilder({ data: null, error: null });
+        b.insert = vi.fn(() => makeBuilder({ data: { id: "del-new" }, error: null }));
+        return b;
+      }
+      if (table === "accounts") {
+        return makeBuilder({
+          data: { id: "org-a", name: "My JEE Mentor", default_currency: "INR" },
+          error: null,
+        });
+      }
+      if (table === "billing_settings") {
+        return makeBuilder({
+          data: { salary_slip_template_name: "salary_credit_confirmation" },
+          error: null,
+        });
+      }
+      if (table === "message_templates") {
+        return makeBuilder({
+          data: {
+            name: "salary_credit_confirmation",
+            language: "en",
+            body_text: "Hi {{1}}, salary for {{2}} from {{3}} is credited.",
+          },
+          error: null,
+        });
+      }
+      return makeBuilder({ data: null, error: null });
+    });
+
+    const res = await deliverSalarySlipViaWhatsApp({
+      adminDb: { from: fromSpy } as never,
+      accountId: "org-a",
+      slipId: "slip-paid-1",
+      actorUserId: "owner-1",
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.status).toBe("submitted");
+    expect(res.providerMessageId).toBe("wamid.sub.1");
+    expect(mockSendMediaMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        template: {
+          name: "salary_credit_confirmation",
+          language: "en",
+          bodyParams: ["Aarav Sharma", "December 2026", "My JEE Mentor"],
+        },
+      }),
+    );
+  });
+
+  it("advances Meta delivery status monotonically and prevents regression", async () => {
+    const updateCalls: Array<{ table: string; patch: Record<string, unknown> }> = [];
+    const makeTrackBuilder = (table: string, initialData: unknown) => {
+      const b = makeBuilder({ data: initialData, error: null });
+      b.update = vi.fn((patch: Record<string, unknown>) => {
+        updateCalls.push({ table, patch });
+        return makeBuilder({ data: initialData, error: null });
+      });
+      return b;
+    };
+
+    // 1. submitted -> delivered advances cleanly
+    const db1 = {
+      from: vi.fn((table: string) => {
+        if (table === "payroll_whatsapp_deliveries") {
+          return makeTrackBuilder(table, {
+            id: "del-1",
+            account_id: "org-a",
+            slip_id: "slip-1",
+            status: "submitted",
+          });
+        }
+        return makeTrackBuilder(table, null);
+      }),
+    };
+    const advanced = await applyPayrollWhatsAppStatus(db1 as never, {
+      wamid: "wamid.1",
+      status: "delivered",
+      occurredAt: "2026-12-24T09:00:00Z",
+    });
+    expect(advanced).toBe(true);
+    expect(updateCalls[0]?.patch.status).toBe("delivered");
+    expect(updateCalls[0]?.patch.delivered_at).toBe("2026-12-24T09:00:00Z");
+
+    // 2. delivered -> sent (regression) is ignored
+    updateCalls.length = 0;
+    const db2 = {
+      from: vi.fn((table: string) => {
+        if (table === "payroll_whatsapp_deliveries") {
+          return makeTrackBuilder(table, {
+            id: "del-1",
+            account_id: "org-a",
+            slip_id: "slip-1",
+            status: "delivered",
+          });
+        }
+        return makeTrackBuilder(table, null);
+      }),
+    };
+    const regressed = await applyPayrollWhatsAppStatus(db2 as never, {
+      wamid: "wamid.1",
+      status: "sent",
+      occurredAt: "2026-12-24T09:01:00Z",
+    });
+    expect(regressed).toBe(false);
+    expect(updateCalls.length).toBe(0);
   });
 });
 

@@ -103,7 +103,31 @@ export async function GET(request: Request) {
       );
     }
 
-    return NextResponse.json({ salary_slips: rows });
+    const slipIds = rows.map((r) => r.id).filter(Boolean);
+    const deliveryBySlip = new Map<string, Record<string, unknown>>();
+    if (slipIds.length > 0) {
+      const { data: deliveries } = await adminDb
+        .from("payroll_whatsapp_deliveries")
+        .select(
+          "id, slip_id, recipient_phone, template_name, provider_message_id, status, attempt_count, error_code, error_message, submitted_at, sent_at, delivered_at, read_at, created_at",
+        )
+        .eq("account_id", ctx.accountId)
+        .in("slip_id", slipIds)
+        .order("created_at", { ascending: false });
+
+      for (const d of deliveries ?? []) {
+        if (!deliveryBySlip.has(d.slip_id)) {
+          deliveryBySlip.set(d.slip_id, d);
+        }
+      }
+    }
+
+    const enriched = rows.map((r) => ({
+      ...r,
+      latest_delivery: deliveryBySlip.get(r.id) ?? null,
+    }));
+
+    return NextResponse.json({ salary_slips: enriched });
   } catch (err) {
     return billingErrorResponse(err);
   }
