@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
+import { deriveOrgEmployeePrefix } from "@/lib/billing/calculations";
 import {
   Dialog,
   DialogContent,
@@ -20,15 +21,19 @@ import type {
 
 export function EmployeeModal({
   employee,
+  accountName,
   open,
   onOpenChange,
   onSaved,
 }: {
   employee: PayrollEmployee | null;
+  accountName?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onSaved: () => void;
 }) {
+  const orgPrefix = deriveOrgEmployeePrefix(accountName);
+  const [customCodeEnabled, setCustomCodeEnabled] = useState(false);
   const [code, setCode] = useState(employee?.employee_code ?? "");
   const [fullName, setFullName] = useState(employee?.full_name ?? "");
   const [designation, setDesignation] = useState(employee?.designation ?? "");
@@ -130,18 +135,42 @@ export function EmployeeModal({
         <DialogHeader>
           <DialogTitle>{employee ? "Edit Employee" : "Add Employee"}</DialogTitle>
         </DialogHeader>
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <Label className="text-xs">
-                Employee ID {employee ? "" : "(Leave blank to auto-generate)"}
-              </Label>
-              <Input
-                placeholder="Auto-generated (e.g. EMP-0101)"
-                value={code}
-                disabled={Boolean(employee)}
-                onChange={(e) => setCode(e.target.value)}
-              />
+              <div className="flex items-center justify-between">
+                <Label className="text-xs">Employee ID</Label>
+                {!employee && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomCodeEnabled((v) => !v);
+                      setCode("");
+                    }}
+                    className="text-[11px] text-primary hover:underline"
+                  >
+                    {customCodeEnabled ? "Use auto-generated" : "Custom ID"}
+                  </button>
+                )}
+              </div>
+              {employee || customCodeEnabled ? (
+                <Input
+                  name="emp_code_no_autofill"
+                  autoComplete="off"
+                  placeholder={`e.g. ${orgPrefix}101`}
+                  value={code}
+                  disabled={Boolean(employee)}
+                  onChange={(e) => setCode(e.target.value)}
+                />
+              ) : (
+                <Input
+                  name="emp_code_auto"
+                  autoComplete="off"
+                  readOnly
+                  value={`Auto-generated on save (${orgPrefix}101+)`}
+                  className="bg-muted/40 text-muted-foreground cursor-default"
+                />
+              )}
             </div>
             <div className="space-y-1">
               <Label className="text-xs">Full Name *</Label>
@@ -319,7 +348,8 @@ export function EmployeeModal({
               </Label>
               <Input
                 type="password"
-                autoComplete="off"
+                name="bank_acc_no_custom"
+                autoComplete="new-password"
                 placeholder={
                   employee ? "Enter to replace saved account" : "Account number"
                 }

@@ -4,7 +4,9 @@ import {
   calculateInvoiceTotals,
   calculateSalarySlipTotals,
   computeInvoiceStatus,
+  deriveOrgEmployeePrefix,
   formatMoney,
+  formatOrgEmployeeCode,
   maskBankAccountNumber,
 } from "./calculations";
 import {
@@ -103,6 +105,15 @@ describe("Billing & Payroll Financial Calculations", () => {
       "Rupees One Lakh Five Thousand Only",
     );
     expect(formatMoney(105000, "INR")).toContain("1,05,000");
+  });
+
+  it("derives organization-specific Employee IDs starting from 101", () => {
+    expect(deriveOrgEmployeePrefix("My JEE Mentor")).toBe("MJM");
+    expect(formatOrgEmployeeCode("My JEE Mentor", 101)).toBe("MJM101");
+    expect(formatOrgEmployeeCode("My JEE Mentor", 102)).toBe("MJM102");
+    expect(formatOrgEmployeeCode("Apex Coaching", 101)).toBe("AC101");
+    expect(formatOrgEmployeeCode("Nedvix", 101)).toBe("NED101");
+    expect(formatOrgEmployeeCode("", 101)).toBe("EMP101");
   });
 });
 

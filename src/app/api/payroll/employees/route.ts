@@ -1,6 +1,9 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { maskBankAccountNumber } from "@/lib/billing/calculations";
+import {
+  formatOrgEmployeeCode,
+  maskBankAccountNumber,
+} from "@/lib/billing/calculations";
 import {
   billingErrorResponse,
   requireBillingPermission,
@@ -118,17 +121,27 @@ export async function POST(request: Request) {
 
     let employeeCode = parsed.data.employee_code?.trim() || "";
     if (!employeeCode) {
-      const { data: generatedCode, error: codeErr } = await adminDb.rpc(
-        "next_billing_employee_code",
-        { p_account_id: ctx.accountId },
-      );
+      const [{ data: generatedCode, error: codeErr }, { data: accRow }] =
+        await Promise.all([
+          adminDb.rpc("next_billing_employee_code", {
+            p_account_id: ctx.accountId,
+          }),
+          adminDb
+            .from("accounts")
+            .select("name")
+            .eq("id", ctx.accountId)
+            .maybeSingle(),
+        ]);
+
       if (codeErr || !generatedCode) {
         return NextResponse.json(
           { error: "Failed to auto-generate Employee ID" },
           { status: 500 },
         );
       }
-      employeeCode = String(generatedCode);
+      const seqMatch = String(generatedCode).match(/(\d+)$/);
+      const seqNum = seqMatch ? Number(seqMatch[1]) : 101;
+      employeeCode = formatOrgEmployeeCode(accRow?.name, seqNum);
     }
 
     const { data, error } = await adminDb

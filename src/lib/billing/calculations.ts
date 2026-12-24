@@ -470,3 +470,35 @@ export function calculateFlexibleSalary(
     ...totals,
   };
 }
+
+/**
+ * Derives a short uppercase organization prefix from the workspace name
+ * for auto-generated Employee IDs (e.g. "My JEE Mentor" -> "MJM").
+ */
+export function deriveOrgEmployeePrefix(accountName?: string | null): string {
+  const words = (accountName || "")
+    .replace(/[^a-zA-Z0-9\s]/g, " ")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+
+  if (words.length === 0) return "EMP";
+  if (words.length === 1) {
+    const clean = words[0].toUpperCase();
+    return clean.slice(0, Math.min(3, clean.length)) || "EMP";
+  }
+  const initials = words
+    .slice(0, 4)
+    .map((w) => w[0]?.toUpperCase() || "")
+    .join("");
+  return initials.length >= 2 ? initials : "EMP";
+}
+
+export function formatOrgEmployeeCode(
+  accountName: string | null | undefined,
+  seqNumber: number,
+): string {
+  const prefix = deriveOrgEmployeePrefix(accountName);
+  const seq = Math.max(1, Math.floor(Number(seqNumber) || 101));
+  return `${prefix}${seq}`;
+}

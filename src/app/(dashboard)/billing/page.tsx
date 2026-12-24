@@ -1535,6 +1535,7 @@ export default function BillingAndPayrollPage() {
       {employeeModalOpen && (
         <EmployeeModal
           employee={editingEmployee}
+          accountName={accountName}
           open={employeeModalOpen}
           onOpenChange={setEmployeeModalOpen}
           onSaved={() => void loadAll()}
