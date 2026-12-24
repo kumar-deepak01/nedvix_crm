@@ -1,4 +1,5 @@
 "use client";
+import { RegisterBoard } from "@/components/workforce/workforce";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
@@ -45,6 +46,8 @@ import { BulkPayrollModal } from "@/components/billing/bulk-payroll-modal";
 import { BrandingTab } from "@/components/billing/branding-tab";
 
 type ActiveTab =
+  | "attendance"
+  | "portal"
   | "overview"
   | "invoices"
   | "employees"
@@ -578,6 +581,11 @@ export default function BillingAndPayrollPage() {
             Employees
           </button>
         )}
+        {permissions.includes("attendance.manage") && (["attendance","portal"] as const).map(key=>(
+          <button type="button" key={key} onClick={()=>setTab(key)}
+            className={`pb-3 text-sm font-medium border-b-2 whitespace-nowrap ${tab===key?"border-primary text-foreground":"border-transparent text-muted-foreground"}`}>
+            {key==="attendance"?"Attendance":"Employee Portal"}
+          </button>))}
         {canPayroll && (
           <button
             type="button"
@@ -622,8 +630,11 @@ export default function BillingAndPayrollPage() {
         )}
       </div>
 
+      {(tab==="attendance" || tab==="portal") && permissions.includes("attendance.manage") && (
+        <RegisterBoard key={tab+settings?.account_id} mode={tab}/>
+      )}
       {/* Summary Cards */}
-      <BillingSummaryCards
+      {tab!=="attendance" && tab!=="portal" && <BillingSummaryCards
         currency={currency}
         canBilling={canBilling}
         canPayroll={canPayroll}
@@ -635,7 +646,7 @@ export default function BillingAndPayrollPage() {
         netPayroll={summary.net_payroll}
         issuedSalarySlips={summary.issued_salary_slips}
         loading={loading}
-      />
+      />}
 
       {/* TAB 0: OVERVIEW */}
       {tab === "overview" && (

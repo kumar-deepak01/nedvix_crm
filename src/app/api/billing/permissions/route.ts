@@ -42,8 +42,8 @@ export async function PUT(request: Request) {
     // Verify target user belongs to the caller's organization (tenant isolation)
     const { data: membership } = await adminDb
       .from("profiles")
-      .select("id")
-      .eq("id", parsed.data.user_id)
+      .select("user_id")
+      .eq("user_id", parsed.data.user_id)
       .eq("account_id", ctx.accountId)
       .maybeSingle();
 

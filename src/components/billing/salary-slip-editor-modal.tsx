@@ -1,5 +1,7 @@
 "use client";
 
+import { workforce } from "@/components/workforce/workforce";
+import type { monthSummary } from "@/lib/workforce/month";
 import { useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -185,6 +187,26 @@ export function SalarySlipEditorModal({
     ],
   );
 
+  const [reading,setReading]=useState(false);
+  const [source,setSource]=useState<string | null>(null);
+  async function importDays(){
+    if(!selectedEmployee || reading)return;
+    setReading(true);
+    try{
+      const m=payYear+"-"+String(payMonth).padStart(2,"0");
+      const r=await workforce<ReturnType<typeof monthSummary>>("calculate",{employee:employeeId,month:m});
+      if(r.blocked || r.base===null)throw Error(r.blocked||"Review attendance.");
+      if(!window.confirm("Use "+r.paid+" paid days and "+formatMoney(r.base,currency)+" base pay? Review changes before issuing."))return;
+      setWorkingDays(String(r.working));setPaidDays(String(r.paid));setLwpDays("0");
+      setHalfDays("0");setPaidLeaveDays("0");setHoursWorked(String(r.hours));setSessionsCount(String(r.sessions));
+      setRateUsed(String(r.rate));setSalaryType(r.type);
+      setEarnings([{label:"Attendance base",amount:r.base,is_recurring:true},...(selectedEmployee.default_earnings??[])]);
+      setDeductions(selectedEmployee.default_deductions??[]);
+      setSource(JSON.stringify({employee:employeeId,summary:r}));
+      toast.success("Base imported. Review any bonuses and deductions.");
+    }catch(e){toast.error(e instanceof Error?e.message:"Check attendance")}finally{setReading(false)}
+  }
+
   function applyCalculatedSalary() {
     setEarnings([
       ...flexPreview.earnings,
@@ -198,6 +220,7 @@ export function SalarySlipEditorModal({
   }
 
   async function handleSubmit(mode: "draft" | "issue") {
+    if(reading)return;
     if (!employeeId) {
       toast.error("Select an employee.");
       return;
@@ -229,11 +252,12 @@ export function SalarySlipEditorModal({
         body: JSON.stringify({
           idempotency_key: `slip:${employeeId}:${payMonth}:${payYear}:${Date.now()}`,
           employee_id: employeeId,
+          attendance_review: source??undefined,
           pay_month: payMonth,
           pay_year: payYear,
           issue_date: issueDate,
           working_days: Number(workingDays) || 30,
-          paid_days: Number(paidDays) || 30,
+          paid_days: Number(paidDays) || 0,
           lwp_days: Number(lwpDays) || 0,
           salary_type: salaryType,
           rate_used: Number(rateUsed) || 0,
@@ -387,6 +411,12 @@ export function SalarySlipEditorModal({
               </div>
             </div>
 
+            <div className="flex flex-wrap gap-2 items-center">
+              <Button type="button" variant="outline" disabled={reading||!employeeId||saving} onClick={()=>void importDays()}>
+                {reading?"Loading…":"Use attendance"}
+              </Button>
+              {source&&<small>Net paid days already include leave and half days. Re-import after a month or employee change.</small>}
+            </div>
             {/* Flexible Salary Calculator */}
             <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2.5">
               <div className="flex items-center justify-between">

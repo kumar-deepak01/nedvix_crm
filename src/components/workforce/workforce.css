@@ -1,0 +1,183 @@
+.wf {
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--foreground);
+  --edge: var(--border, #e2e6ea);
+}
+.wpage {
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: clamp(14px, 4vw, 48px);
+}
+.wf .wbox {
+  background: var(--card, white);
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  padding: clamp(14px, 2vw, 24px);
+  margin: 16px 0;
+}
+.wf h1 {
+  font-weight: 700;
+  font-size: clamp(22px, 4vw, 30px);
+  letter-spacing: -0.6px;
+}
+.wf h2 {
+  font-size: 18px;
+  font-weight: 650;
+  margin-right: auto;
+}
+.wf .wrow {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin: 10px 0;
+}
+.wf .person {
+  padding: 14px 0 5px;
+  border-top: 1px solid var(--edge);
+}
+.wf .identity {
+  margin-right: auto;
+}
+.wf small {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+.wf button,
+.wf select,
+.wf input:not([type="checkbox"]) {
+  background: var(--background);
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  padding: 9px 12px;
+  font-size: 14px;
+  max-width: 100%;
+  min-height: 40px;
+}
+.wf button {
+  cursor: pointer;
+  font-weight: 600;
+}
+.wf button:hover {
+  border-color: #ee9614;
+}
+.wf button:disabled {
+  opacity: 0.55;
+}
+.wf .wmain {
+  background: #ffad20;
+  color: #251801;
+  border-color: #ffad20;
+}
+.wf .avatar,
+.wf .wlogo {
+  background: #fff0d5 center/contain no-repeat;
+  color: #864703;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  font-weight: 650;
+}
+.wf a {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  font-weight: 550;
+}
+.wf label {
+  display: block;
+  font-size: 14px;
+}
+.wf label :is(select, input:not([type="checkbox"])) {
+  display: block;
+}
+.wf input[type="number"] {
+  width: 86px;
+}
+.wf .login {
+  max-width: 410px;
+  margin: 9vh auto;
+  display: grid;
+  gap: 18px;
+}
+.wf .login input {
+  width: 100%;
+}
+.wf .wt,
+.wf .wcal span {
+  font-size: 14px;
+  font-weight: 550;
+  padding: 6px 10px;
+  background: #eff2f6;
+  color: #475261;
+  border-radius: 9px;
+}
+.wf .present.present {
+  background: #dcfaec;
+  color: #085e43;
+}
+.wf .absent.absent,
+.wf .unpaid.unpaid,
+.wf [role="alert"] {
+  background: #ffe2e5;
+  color: #922335;
+}
+.wf .half.half,
+.wf .pending.pending {
+  background: #fff0cd;
+  color: #8a4a04;
+}
+.wf .leave.leave {
+  background: #eae5ff;
+  color: #5233a3;
+}
+.wf .off.off {
+  background: #e1e6f2;
+  color: #49506b;
+}
+.wf p {
+  padding: 10px 0;
+}
+.wf [role] {
+  padding: 12px;
+  border-radius: 10px;
+}
+.wf [role="status"] {
+  background: #dcfaec;
+  color: #085e43;
+}
+.wf .wcolumns {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: 18px;
+}
+.wf .wcal {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 5px;
+  text-align: center;
+  margin: 20px 0;
+}
+@media (max-width: 740px) {
+  .wf .wcolumns {
+    display: block;
+  }
+  .wf .wcal span {
+    padding: 7px 0;
+  }
+  .wf .wrow {
+    gap: 7px;
+  }
+  .wf fieldset {
+    width: 100%;
+  }
+  .wf input[type="number"] {
+    width: 69px;
+  }
+  .wf select {
+    max-width: 145px;
+  }
+}

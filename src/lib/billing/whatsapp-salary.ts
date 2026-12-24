@@ -109,6 +109,11 @@ export async function deliverSalarySlipViaWhatsApp(params: {
   const org = params.org ?? await resolveOrgBranding(adminDb, accountId);
   const templateName = org.settings.salary_slip_template_name?.trim() || null;
 
+  // An issued slip is not proof of bank settlement.
+  if (templateName === "salary_credit_confirmation" || templateName === "salary_credited") {
+    return { ok: false, status: "skipped", error: "Use a payslip template here. Bank credit templates require verified settlement." };
+  }
+
   // Insert queued delivery row first for idempotency & auditability
   const { data: deliveryRow, error: delErr } = await adminDb
     .from("payroll_whatsapp_deliveries")

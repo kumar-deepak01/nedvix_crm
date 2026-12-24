@@ -1,4 +1,5 @@
 export const BILLING_PERMISSION_KEYS = [
+  "attendance.manage",
   "billing.view",
   "billing.create",
   "billing.edit",

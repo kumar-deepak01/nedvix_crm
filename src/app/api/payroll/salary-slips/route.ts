@@ -11,6 +11,7 @@ import {
 } from "@/lib/billing/permissions";
 import { deliverSalarySlipViaWhatsApp } from "@/lib/billing/whatsapp-salary";
 
+import {monthSummary, period} from "@/lib/workforce/month";
 const slipItemSchema = z.object({
   component_type: z.enum(["earning", "deduction"]),
   label: z.string().trim().min(1).max(100),
@@ -19,6 +20,7 @@ const slipItemSchema = z.object({
 });
 
 const createSlipSchema = z.object({
+  attendance_review: z.string().max(4096).optional(),
   idempotency_key: z.string().max(120).optional(),
   employee_id: z.string().uuid(),
   pay_month: z.number().int().min(1).max(12),
@@ -147,6 +149,21 @@ export async function POST(request: Request) {
     }
 
     const org = await resolveOrgBranding(adminDb, ctx.accountId);
+    if(input.attendance_review){
+      const m=input.pay_year+"-"+String(input.pay_month).padStart(2,"0");
+      const [p,days]=await Promise.all([
+        adminDb.from("workforce_portals").select("weekly_off").eq("account_id",ctx.accountId).eq("active",true).single(),
+        adminDb.from("workforce_days").select("*").eq("account_id",ctx.accountId).eq("employee_id",input.employee_id)
+          .gte("work_date",m+"-01").lte("work_date",m+"-"+period(m).length),
+      ]);
+      if(!p.data || days.error || employee.status!=="active")return NextResponse.json({error:"Check employee and portal access"},{status:409});
+      const r=monthSummary(m,p.data.weekly_off,employee,days.data,org.settings.monthly_proration_policy??"calendar_days");
+      if(r.blocked||input.attendance_review!==JSON.stringify({employee:input.employee_id,summary:r})||
+        input.paid_days!==r.paid||input.working_days!==r.working||input.rate_used!==r.rate||
+        input.salary_type!==r.type||input.lwp_days||input.half_days||input.paid_leave_days||
+        input.hours_worked!==r.hours||input.sessions_count!==r.sessions||earnings[0]?.amount!==r.base)
+        return NextResponse.json({error:"Attendance or salary changed. Import the register again."},{status:409});
+    }
     const bank = (employee.bank_details ?? {}) as Record<string, string | undefined>;
     const employeeSnapshot = {
       employee_code: employee.employee_code,

@@ -63,6 +63,11 @@ const tablesWithoutDomainData = new Set([
   "billing_payment_links",
   "payroll_whatsapp_deliveries",
   "payroll_payouts",
+  "workforce_portals",
+  "workforce_access",
+  "workforce_days",
+  "workforce_events",
+  "workforce_limits",
 ]);
 
 function accountScopedTables(): Set<string> {
