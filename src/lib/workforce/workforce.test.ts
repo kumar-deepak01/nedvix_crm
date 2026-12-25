@@ -1599,19 +1599,22 @@ describe("Phase 2: Employee Earnings, Daily Work Reports & History", () => {
     expect(eqCalls["payroll_salary_slips"]).toContainEqual(["pay_month", 12]);
   });
 
-  it("verifies Phase 3 6-tab dashboard, lazy loading, and no localStorage sensitive cache", async () => {
+  it("verifies unified 4-section employee portal, lock messages, lazy loading, and no localStorage sensitive cache", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
     const src = readFileSync(
       resolve(process.cwd(), "src/components/workforce/workforce.tsx"),
       "utf8",
     );
-    expect(src).toContain('"overview"');
+    expect(src).toContain('"today"');
     expect(src).toContain('"attendance"');
-    expect(src).toContain('"reports"');
-    expect(src).toContain('"earnings"');
-    expect(src).toContain('"slips"');
+    expect(src).toContain('"salary"');
     expect(src).toContain('"profile"');
+    expect(src).toContain("Contact HR");
+    expect(src).toContain("Check Out Locked");
+    expect(src).toContain("emp-bottom-nav");
+    expect(src).toContain("emp-tabs-desktop");
+    expect(src).toContain("plainStatusLabel");
     expect(src).toContain("Show sensitive details");
     expect(src).toContain("Hide sensitive details");
     expect(src).toContain("Load more");
@@ -1688,12 +1691,14 @@ describe("Phase 4: Admin Employee 360° Dashboard", () => {
       can_manage_employees: boolean;
       can_generate_slip: boolean;
       monthly_slips?: unknown[];
+      locked_periods?: unknown[];
       employee: { salary_rate?: number };
     };
     expect(fullBody.can_view_salary).toBe(true);
     expect(fullBody.can_manage_employees).toBe(true);
     expect(fullBody.can_generate_slip).toBe(true);
     expect(Array.isArray(fullBody.monthly_slips)).toBe(true);
+    expect(Array.isArray(fullBody.locked_periods)).toBe(true);
     expect(fullBody.employee.salary_rate).toBe(800);
 
     // 2. Attendance-only delegate must NOT receive monthly_slips or salary fields
@@ -1742,10 +1747,12 @@ describe("Phase 4: Admin Employee 360° Dashboard", () => {
     const delBody = (await delRes.json()) as {
       can_view_salary: boolean;
       monthly_slips?: unknown[];
+      locked_periods?: unknown[];
       employee: { salary_rate?: number };
     };
     expect(delBody.can_view_salary).toBe(false);
     expect(delBody.monthly_slips).toBeUndefined();
+    expect(delBody.locked_periods).toBeUndefined();
     expect(delBody.employee.salary_rate).toBeUndefined();
   });
 
@@ -2007,5 +2014,10 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
     expect(workforceSrc).toContain('ssr: false');
     expect(drawerSrc).toContain('postWorkforce("save"');
     expect(drawerSrc).toContain("changes: [");
+    expect(drawerSrc).toContain("locked_periods");
+    expect(drawerSrc).toContain("document.body.style.overflow");
+    expect(drawerSrc).toContain("Collapse empty");
+    expect(drawerSrc).toContain("100dvh");
+    expect(drawerSrc).toContain("motion-reduce:transition-none");
   });
 });

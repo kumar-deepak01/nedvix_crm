@@ -267,6 +267,9 @@ export async function POST(req: NextRequest) {
         if (portal?.active) {
           await db.rpc("workforce_reconcile_expired_sessions", { a, e });
         }
+        const years = Array.from(
+          new Set([curYear, Number(from.slice(0, 4)), Number(to.slice(0, 4))]),
+        );
         const [empRes, days, sessions, reports, activeRes, monthlySlipsRes] =
           await Promise.all([
             db
@@ -316,8 +319,7 @@ export async function POST(req: NextRequest) {
                   )
                   .eq("account_id", a)
                   .eq("employee_id", e)
-                  .eq("pay_year", curYear)
-                  .eq("pay_month", curMonth)
+                  .in("pay_year", years)
                   .in("status", ["issued", "paid"])
               : Promise.resolve({ data: [], error: null }),
           ]);
@@ -331,6 +333,26 @@ export async function POST(req: NextRequest) {
           monthlySlipsRes.error
         )
           return deny();
+        const allPeriodSlips = (monthlySlipsRes.data ?? []) as Array<{
+          id: string;
+          slip_number: string;
+          pay_month: number;
+          pay_year: number;
+          issue_date: string;
+          gross_earnings: number;
+          total_deductions: number;
+          net_pay: number;
+          status: string;
+          payment_date: string | null;
+        }>;
+        const curMonthSlips = allPeriodSlips.filter(
+          (s) => s.pay_year === curYear && s.pay_month === curMonth,
+        );
+        const lockedPeriods = allPeriodSlips.map((s) => ({
+          pay_year: s.pay_year,
+          pay_month: s.pay_month,
+          slip_number: s.slip_number,
+        }));
         return json({
           employee: empRes.data,
           can_view_salary: canViewSalary,
@@ -358,7 +380,10 @@ export async function POST(req: NextRequest) {
           work_reports: reports.data ?? [],
           active_session: activeRes.data ?? null,
           ...(canViewSalary
-            ? { monthly_slips: monthlySlipsRes.data ?? [] }
+            ? {
+                monthly_slips: curMonthSlips,
+                locked_periods: lockedPeriods,
+              }
             : {}),
         });
       }

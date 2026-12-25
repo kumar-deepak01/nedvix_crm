@@ -1005,13 +1005,14 @@ type Mine = {
     payment_date?: string | null;
   }[];
 };
-type EmployeeDashboardTab =
-  | "overview"
-  | "attendance"
-  | "reports"
-  | "earnings"
-  | "slips"
-  | "profile";
+type EmployeeDashboardTab = "today" | "attendance" | "salary" | "profile";
+function plainStatusLabel(status: string): string {
+  if (status in labels) return labels[status as keyof typeof labels];
+  if (status === "missing") return "Not marked";
+  if (status === "before") return "Before joining";
+  if (status === "future") return "Upcoming";
+  return "Not marked";
+}
 export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
   const [me, setMe] = useState<Mine>(),
     [busy, setBusy] = useState(true),
@@ -1032,7 +1033,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       >
     >({}),
     [rangeBusy, setRangeBusy] = useState(false),
-    [tab, setTab] = useState<EmployeeDashboardTab>("overview"),
+    [tab, setTab] = useState<EmployeeDashboardTab>("today"),
     [slipsPage, setSlipsPage] = useState<{
       items: Mine["history"];
       hasMore: boolean;
@@ -1050,7 +1051,14 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
     rangeAbortRef = useRef<AbortController | null>(null),
     slipsAbortRef = useRef<AbortController | null>(null),
     profileAbortRef = useRef<AbortController | null>(null),
+    tabScrollRef = useRef<Record<EmployeeDashboardTab, number>>({
+      today: 0,
+      attendance: 0,
+      salary: 0,
+      profile: 0,
+    }),
     seq = useRef(0);
+  void punch;
   async function load(month?: string) {
     const n = ++seq.current;
     try {
@@ -1074,7 +1082,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
     }
   }
   useEffect(() => {
-    setTab("overview");
+    setTab("today");
     setSlipsPage({ items: [], hasMore: false, loaded: false, loading: false });
     setProfileCache(null);
     setRevealedProfile(null);
@@ -1140,7 +1148,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
         });
         setProfileCache(null);
         setRevealedProfile(null);
-        setTab("overview");
+        setTab("today");
         return;
       }
       if (op === "report" && res.report && me) {
@@ -1321,7 +1329,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
     }
   }
   useEffect(() => {
-    if (punch || !me || tab !== "slips" || slipsPage.loaded || slipsPage.loading) {
+    if (!me || tab !== "salary" || slipsPage.loaded || slipsPage.loading) {
       return;
     }
     void loadSlips(0, false);
@@ -1329,9 +1337,9 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       slipsAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [punch, me, tab, slug, slipsPage.loaded, slipsPage.loading]);
+  }, [me, tab, slug, slipsPage.loaded, slipsPage.loading]);
   useEffect(() => {
-    if (punch || !me || tab !== "profile") return;
+    if (!me || tab !== "profile") return;
     const isFresh =
       profileCache &&
       profileCache.key === profileCacheKey &&
@@ -1354,7 +1362,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       profileAbortRef.current?.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [punch, me, tab, slug, profileCacheKey, profileCache]);
+  }, [me, tab, slug, profileCacheKey, profileCache]);
   const c = me?.summary,
     today = me?.days.find((d) => d.work_date === me.date),
     todaySessions = (me?.sessions ?? []).filter(
@@ -1408,9 +1416,49 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       (profileCache && profileCache.key === profileCacheKey
         ? profileCache.data
         : null),
-    url = "/p/" + slug;
+    joinDate = me?.employee.joining_date ?? null,
+    showSlots = Boolean(
+      me &&
+        (me.slot_based_enabled ||
+          me.employee.salary_type === "hourly" ||
+          me.employee.salary_type === "per_session" ||
+          (me.sessions ?? []).length > 0),
+    ),
+    lockedSlipForMonth = (ym: string) => {
+      const y = Number(ym.slice(0, 4));
+      const m = Number(ym.slice(5, 7));
+      const pool = [...(me?.history ?? []), ...slipsPage.items];
+      return (
+        pool.find(
+          (s) =>
+            s.pay_year === y &&
+            s.pay_month === m &&
+            (s.status === "issued" || s.status === "paid"),
+        ) ?? null
+      );
+    },
+    switchTab = (next: EmployeeDashboardTab) => {
+      tabScrollRef.current[tab] =
+        typeof window !== "undefined" ? window.scrollY : 0;
+      setTab(next);
+      if (typeof window !== "undefined") {
+        const y = tabScrollRef.current[next] ?? 0;
+        requestAnimationFrame(() => window.scrollTo(0, y));
+      }
+    };
+  const todayMonth = me ? me.date.slice(0, 7) : "";
+  const todayLockedSlip = todayMonth ? lockedSlipForMonth(todayMonth) : null;
+  const checkoutMonth = activeSession
+    ? activeSession.work_date.slice(0, 7)
+    : todayMonth;
+  const checkoutLockedSlip = checkoutMonth
+    ? lockedSlipForMonth(checkoutMonth)
+    : null;
+  const beforeJoiningToday = Boolean(
+    me && joinDate && me.date < joinDate,
+  );
   return (
-    <main className="wf wpage">
+    <main className="wf emp-shell">
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status">{notice}</p>}
       {!me ? (
@@ -1458,125 +1506,148 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       ) : (
         c && (
           <>
-            <div className="wrow">
-              {me.logo?.startsWith("https://") && (
-                <span
-                  className="wlogo"
-                  style={{
-                    backgroundImage: "url(" + JSON.stringify(me.logo) + ")",
-                  }}
-                />
-              )}
-              <h2>{me.name}</h2>
-              <button onClick={() => void act("logout")}>Sign out</button>
-            </div>
-            <section className="wbox">
-              <div className="wrow">
-                <div className="identity">
-                  <h1>{me.employee.full_name}</h1>
+            <header className="emp-topbar">
+              <div className="emp-brand">
+                {me.logo?.startsWith("https://") && (
+                  <span
+                    className="wlogo"
+                    style={{
+                      backgroundImage: "url(" + JSON.stringify(me.logo) + ")",
+                    }}
+                  />
+                )}
+                <div style={{ minWidth: 0 }}>
+                  <h2>{me.name}</h2>
                   <small>
-                    {me.employee.employee_code} · {me.employee.designation}
+                    {me.employee.full_name} · {me.employee.employee_code}
+                    {me.employee.designation
+                      ? ` · ${me.employee.designation}`
+                      : ""}
                   </small>
                 </div>
-                {punch ? (
-                  <a href={url + "/employee"}>My dashboard</a>
-                ) : (
-                  <>
-                    <span className="wt leave">View only</span>
-                    {me.self && <a href={url + "/attendance"}>Open check-in</a>}
-                  </>
-                )}
               </div>
-            </section>
-            {punch ? (
+              <button
+                type="button"
+                onClick={() => void act("logout")}
+                aria-label="Sign out of employee portal"
+              >
+                Sign out
+              </button>
+            </header>
+
+            <nav
+              className="emp-tabs-desktop"
+              aria-label="Employee portal sections"
+            >
+              {(
+                [
+                  ["today", "Today"],
+                  ["attendance", "Attendance & Reports"],
+                  ["salary", "Salary"],
+                  ["profile", "Profile"],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={tab === k ? "wmain" : ""}
+                  aria-current={tab === k ? "page" : undefined}
+                  onClick={() => switchTab(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+
+            {tab === "today" && (
               <>
                 <section className="wbox">
-                  <h2>
-                    Today Summary · {me.date} ({me.timezone})
-                  </h2>
-                  <p>
-                    Status:{" "}
-                    <b>
-                      {today ? labels[today.mark] : "Not marked"}
-                    </b>{" "}
-                    · Completed slots:{" "}
-                    <b>
-                      {todaySessions.filter((s) => s.status === "completed").length}
-                    </b>{" "}
-                    · Actual: <b>{completedTodayHours}h</b> · Payable:{" "}
-                    <b>{payableTodayHours}h</b> · Estimated earnings:{" "}
-                    <b>{formatMoney(estimatedTodayEarnings, "INR")}</b>
-                  </p>
-                  <p>
-                    {activeSession ? (
-                      <>
-                        Active Slot {activeSession.session_number}
-                        {activeSession.work_topic ? (
-                          <>
-                            {" "}
-                            — <b>{activeSession.work_topic}</b>
-                          </>
-                        ) : null}{" "}
-                        · Started {clock(activeSession.clock_in, me.timezone)} ·{" "}
+                  <div className="wrow">
+                    <div>
+                      <h2>Today · {me.date}</h2>
+                      <small>{me.timezone}</small>
+                    </div>
+                    <span
+                      className={
+                        "wt " + (today ? today.mark : "pending")
+                      }
+                    >
+                      {today ? plainStatusLabel(today.mark) : "Not marked"}
+                    </span>
+                  </div>
+
+                  {!me.self && (
+                    <div className="emp-info-banner">
+                      Attendance is managed by your organisation.
+                      {me.work_reports_enabled !== false
+                        ? " Attendance is view-only, and you can still submit your daily work report below."
+                        : ""}
+                    </div>
+                  )}
+
+                  {activeSession ? (
+                    <div style={{ marginTop: "12px" }}>
+                      <p>
+                        <b>Active Slot {activeSession.session_number}</b>
+                        {activeSession.work_topic
+                          ? ` — ${activeSession.work_topic}`
+                          : ""}
+                      </p>
+                      <p>
+                        Started {clock(activeSession.clock_in, me.timezone)} ·{" "}
                         <WorkingTimer
                           clockIn={activeSession.clock_in}
                           scheduledEndAt={activeSession.scheduled_end_at}
                           autoCheckoutAt={activeSession.auto_checkout_at}
                           timezone={me.timezone}
                         />
-                      </>
-                    ) : (
-                      <>
-                        First check-in {clock(today?.clock_in, me.timezone)} · Latest checkout{" "}
-                        {clock(today?.clock_out, me.timezone)}
-                      </>
-                    )}
-                  </p>
-                  {todaySessions
-                    .filter((s) => s.status === "completed")
-                    .map((s) => {
-                      const paySec = sessionPayableSeconds(s);
-                      const slotPay = isHourly
-                        ? calculateSlotHourlyEarnings(paySec, hourlyRate)
-                        : null;
-                      return (
-                        <div key={s.id} className="wrow">
-                          <small>
-                            Slot {s.session_number}
-                            {s.work_topic ? ` — ${s.work_topic}` : ""} (
-                            {clock(s.clock_in, me.timezone)} –{" "}
-                            {clock(s.clock_out, me.timezone)}
-                            {s.checkout_method === "auto" ? ", auto" : ""})
-                          </small>
-                          <small>
-                            {Math.round(paySec / 60)}m payable
-                            {slotPay !== null
-                              ? ` · ${formatMoney(slotPay, "INR")}`
-                              : ""}
-                          </small>
+                      </p>
+                      {checkoutLockedSlip && (
+                        <div className="emp-lock-banner" role="alert">
+                          Check-out is locked because salary slip{" "}
+                          <b>{checkoutLockedSlip.slip_number}</b> has already
+                          been issued for this period. Contact HR.
                         </div>
-                      );
-                    })}
-                  {activeSession ? (
-                    <button
-                      disabled={busy}
-                      className="wmain"
-                      onClick={() =>
-                        void act("out", { session_id: activeSession.id })
-                      }
-                    >
-                      Check out
-                    </button>
-                  ) : !me.self ? (
-                    <p>
-                      Attendance is managed by your organisation. You can view your
-                      attendance and submit your daily work report.
-                    </p>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busy || Boolean(checkoutLockedSlip)}
+                        className="wmain emp-hero-btn"
+                        onClick={() =>
+                          void act("out", { session_id: activeSession.id })
+                        }
+                      >
+                        {busy
+                          ? "Checking out…"
+                          : checkoutLockedSlip
+                            ? "Check Out Locked — Contact HR"
+                            : "Check Out"}
+                      </button>
+                    </div>
+                  ) : !me.self ? null : beforeJoiningToday ? (
+                    <div className="emp-info-banner">
+                      Self check-in starts on your joining date ({joinDate}).
+                    </div>
+                  ) : todayLockedSlip ? (
+                    <div style={{ marginTop: "12px" }}>
+                      <div className="emp-lock-banner" role="alert">
+                        Check-in is locked because salary slip{" "}
+                        <b>{todayLockedSlip.slip_number}</b> has already been
+                        issued for this period. Contact HR.
+                      </div>
+                      <button
+                        type="button"
+                        disabled
+                        className="wmain emp-hero-btn"
+                      >
+                        Check In Locked — Contact HR
+                      </button>
+                    </div>
                   ) : me.attendance_mode === "multiple" ||
                     (todaySessions.length === 0 &&
                       (!today || today.mark === "pending")) ? (
                     <form
-                      className="wrow"
+                      style={{ marginTop: "12px", display: "grid", gap: "10px" }}
                       onSubmit={(e) => {
                         e.preventDefault();
                         const trimmed = topic.trim();
@@ -1594,31 +1665,107 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                       }}
                     >
                       {me.slot_based_enabled && me.require_work_topic && (
-                        <input
-                          type="text"
-                          aria-label="Class Topic / Planned Work"
-                          placeholder="Class Topic / Planned Work (e.g. Physics — Laws of Motion)"
-                          value={topic}
-                          maxLength={240}
-                          onChange={(e) => setTopic(e.target.value)}
-                        />
+                        <label>
+                          Class Topic / Planned Work *
+                          <input
+                            type="text"
+                            style={{ width: "100%", marginTop: "6px" }}
+                            placeholder="e.g. Physics — Laws of Motion"
+                            value={topic}
+                            maxLength={240}
+                            onChange={(e) => setTopic(e.target.value)}
+                          />
+                        </label>
                       )}
-                      <button disabled={busy} className="wmain" type="submit">
-                        {me.slot_based_enabled && me.require_work_topic
-                          ? todaySessions.length > 0
-                            ? "Start next slot"
-                            : "Submit & Check In"
-                          : todaySessions.length > 0
-                            ? "Start new session"
-                            : "Check in"}
+                      <button
+                        disabled={busy}
+                        className="wmain emp-hero-btn"
+                        type="submit"
+                      >
+                        {busy
+                          ? "Checking in…"
+                          : me.slot_based_enabled && me.require_work_topic
+                            ? todaySessions.length > 0
+                              ? "Submit Topic & Start Next Slot"
+                              : "Submit & Check In"
+                            : todaySessions.length > 0
+                              ? "Start Next Slot"
+                              : "Check In"}
                       </button>
                     </form>
-                  ) : today && today.mark !== "pending" ? (
-                    <p>HR recorded {labels[today.mark]}</p>
                   ) : (
-                    <p>Awaiting HR review</p>
+                    <div className="emp-info-banner">
+                      Today&apos;s attendance is already recorded (
+                      {today ? plainStatusLabel(today.mark) : "Completed"}).
+                    </div>
                   )}
                 </section>
+
+                <div className="emp-grid-cards">
+                  {showSlots && (
+                    <div className="emp-stat">
+                      <small>Today&apos;s completed slots</small>
+                      <strong>
+                        {
+                          todaySessions.filter((s) => s.status === "completed")
+                            .length
+                        }
+                      </strong>
+                    </div>
+                  )}
+                  {showSlots && (
+                    <div className="emp-stat">
+                      <small>Actual / Payable today</small>
+                      <strong>
+                        {completedTodayHours}h / {payableTodayHours}h
+                      </strong>
+                    </div>
+                  )}
+                  <div className="emp-stat">
+                    <small>Today&apos;s est. earning (Provisional)</small>
+                    <strong>{formatMoney(estimatedTodayEarnings, "INR")}</strong>
+                  </div>
+                </div>
+
+                {showSlots &&
+                  todaySessions.filter((s) => s.status === "completed").length >
+                    0 && (
+                    <section className="wbox">
+                      <h2>Today&apos;s Completed Slots</h2>
+                      {todaySessions
+                        .filter((s) => s.status === "completed")
+                        .map((s) => {
+                          const paySec = sessionPayableSeconds(s);
+                          const slotPay = isHourly
+                            ? calculateSlotHourlyEarnings(paySec, hourlyRate)
+                            : null;
+                          return (
+                            <div key={s.id} className="wrow person">
+                              <div className="identity">
+                                <b>
+                                  Slot {s.session_number}
+                                  {s.work_topic ? ` — ${s.work_topic}` : ""}
+                                </b>
+                                <small>
+                                  {clock(s.clock_in, me.timezone)} –{" "}
+                                  {clock(s.clock_out, me.timezone)}
+                                  {s.checkout_method === "auto"
+                                    ? " (Auto checkout)"
+                                    : ""}
+                                </small>
+                              </div>
+                              <div>
+                                <b>{Math.round(paySec / 60)}m payable</b>
+                                {slotPay !== null && (
+                                  <small>{formatMoney(slotPay, "INR")}</small>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                    </section>
+                  )}
+
                 {me.work_reports_enabled !== false && (
                   <section className="wbox">
                     <div className="wrow">
@@ -1629,12 +1776,21 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                         </small>
                       )}
                     </div>
+                    {todayLockedSlip && (
+                      <div className="emp-lock-banner" role="alert">
+                        Daily work reports are locked because salary slip{" "}
+                        <b>{todayLockedSlip.slip_number}</b> has already been
+                        issued for this period. Contact HR.
+                      </div>
+                    )}
                     <form
                       onSubmit={(e) => {
                         e.preventDefault();
                         const trimmed = reportText.trim();
                         if (!trimmed) {
-                          setError("Please enter your daily work report before saving.");
+                          setError(
+                            "Please enter your daily work report before saving.",
+                          );
                           return;
                         }
                         void act("report", { date: me.date, content: trimmed });
@@ -1643,6 +1799,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                       <textarea
                         rows={4}
                         maxLength={4000}
+                        disabled={Boolean(todayLockedSlip)}
                         aria-label="Daily Work Report"
                         placeholder="Describe what you worked on today, topics taught, tasks completed, or remarks…"
                         value={reportText}
@@ -1650,823 +1807,611 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                           setReportText(e.target.value);
                           setReportDirty(true);
                         }}
-                        style={{ width: "100%", padding: "8px", marginBottom: "8px" }}
+                        style={{
+                          width: "100%",
+                          padding: "10px",
+                          marginBottom: "8px",
+                          borderRadius: "10px",
+                          border: "1px solid var(--edge)",
+                        }}
                       />
                       <div className="wrow">
                         <small>{reportText.length}/4000 characters</small>
                         <button
-                          disabled={busy || (!reportDirty && Boolean(todayReport))}
+                          disabled={
+                            busy ||
+                            Boolean(todayLockedSlip) ||
+                            (!reportDirty && Boolean(todayReport))
+                          }
                           className="wmain"
                           type="submit"
                         >
-                          Save Work Report
+                          {busy ? "Saving…" : "Save Work Report"}
                         </button>
                       </div>
                     </form>
                   </section>
                 )}
               </>
-            ) : (
+            )}
+
+            {tab === "attendance" && (
               <>
-                <nav className="wrow" aria-label="Employee dashboard sections">
-                  {(
-                    [
-                      ["overview", "Overview"],
-                      ["attendance", "Attendance"],
-                      ["reports", "Work Reports"],
-                      ["earnings", "Earnings"],
-                      ["slips", "Salary Slips"],
-                      ["profile", "My Profile"],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className={tab === k ? "wmain" : ""}
-                      aria-current={tab === k ? "page" : undefined}
-                      onClick={() => setTab(k)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </nav>
-
-                {tab === "overview" && (
-                  <>
-                    <div className="wcolumns">
-                      <section className="wbox">
-                        <h2>
-                          Today · {me.date} ({me.timezone})
-                        </h2>
-                        <p>
-                          Status:{" "}
-                          <b>{today ? labels[today.mark] : "Not marked"}</b> ·
-                          Completed slots:{" "}
-                          <b>
-                            {
-                              todaySessions.filter(
-                                (s) => s.status === "completed",
-                              ).length
+                <section className="wbox">
+                  <div className="wrow">
+                    <h2>My Attendance</h2>
+                    <input
+                      type="month"
+                      aria-label="Attendance month"
+                      max={me.date.slice(0, 7)}
+                      min={joinDate ? joinDate.slice(0, 7) : undefined}
+                      value={c.month}
+                      onChange={(e) => {
+                        if (e.target.value) void load(e.target.value);
+                      }}
+                    />
+                  </div>
+                  <div className="wcal">
+                    {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((s) => (
+                      <small key={s}>{s}</small>
+                    ))}
+                    {c.calendar.map((key, i) => {
+                      const style =
+                        i === 0
+                          ? {
+                              gridColumnStart:
+                                new Date(c.month + "-01").getUTCDay() + 1,
                             }
-                          </b>
-                        </p>
-                        <p>
-                          Actual duration: <b>{completedTodayHours}h</b> ·
-                          Payable duration: <b>{payableTodayHours}h</b>
-                        </p>
-                        <p>
-                          Today&apos;s estimated earnings:{" "}
-                          <b>{formatMoney(estimatedTodayEarnings, "INR")}</b>
-                        </p>
-                        <small>
-                          {me.employee.employee_code} ·{" "}
-                          {me.employee.designation || "Employee"}
-                          {me.employee.department
-                            ? ` · ${me.employee.department}`
-                            : ""}
-                        </small>
-                        {me.self && (
-                          <div className="wrow">
-                            <a href={url + "/attendance"}>
-                              Open Check-in &amp; Slots
-                            </a>
-                          </div>
-                        )}
-                      </section>
-                      {monthlyBreakdown && (
-                        <section className="wbox">
-                          <h2>Monthly Summary ({c.month})</h2>
-                          <p>
-                            Monthly estimated earnings:{" "}
-                            <b>
-                              {formatMoney(
-                                monthlyBreakdown.estimated_monthly_earnings,
-                                "INR",
-                              )}
-                            </b>
-                          </p>
-                          <p>
-                            Approved salary:{" "}
-                            <b>
-                              {monthlyBreakdown.approved_salary === null
-                                ? c.blocked
-                                : formatMoney(
-                                    monthlyBreakdown.approved_salary,
-                                    "INR",
-                                  )}
-                            </b>{" "}
-                            · Paid:{" "}
-                            <b>
-                              {formatMoney(monthlyBreakdown.paid_salary, "INR")}
-                            </b>{" "}
-                            · Outstanding:{" "}
-                            <b>
-                              {formatMoney(
-                                monthlyBreakdown.outstanding_salary,
-                                "INR",
-                              )}
-                            </b>
-                          </p>
-                          <p>
-                            Working days: <b>{monthlyBreakdown.working}</b> ·
-                            Present: <b>{monthlyBreakdown.present}</b> · Absent:{" "}
-                            <b>{monthlyBreakdown.absent}</b> · Weekly offs:{" "}
-                            <b>{monthlyBreakdown.weekly_offs}</b> · Leaves:{" "}
-                            <b>{monthlyBreakdown.leave_days}</b>
-                          </p>
-                          <small>
-                            Estimated earnings are provisional until payroll is
-                            approved by your organisation.
-                          </small>
-                        </section>
-                      )}
-                    </div>
-                  </>
-                )}
-
-                {tab === "attendance" && (
-                  <>
-                    <section className="wbox">
-                      <div className="wrow">
-                        <h2>My attendance</h2>
-                        <input
-                          type="month"
-                          aria-label="Attendance month"
-                          max={me.date.slice(0, 7)}
-                          value={c.month}
-                          onChange={(e) => {
-                            if (e.target.value) void load(e.target.value);
-                          }}
-                        />
-                      </div>
-                      <div className="wcal">
-                        {["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"].map((s) => (
-                          <small key={s}>{s}</small>
-                        ))}
-                        {c.calendar.map((key, i) => (
+                          : {};
+                      if (key === "before") {
+                        return (
                           <span
                             key={i}
-                            title={key}
-                            className={key}
-                            style={
-                              i === 0
-                                ? {
-                                    gridColumnStart:
-                                      new Date(c.month + "-01").getUTCDay() + 1,
-                                  }
-                                : {}
-                            }
-                          >
-                            {i + 1}
-                          </span>
-                        ))}
-                      </div>
-                      <div className="wrow">
-                        {Object.entries(labels).map(([k, l]) => (
-                          <span key={k} className={"wt " + k}>
-                            {l} · {c.calendar.filter((x) => x === k).length}
-                          </span>
-                        ))}
-                      </div>
-                    </section>
-                    <section className="wbox">
-                      <div className="wrow">
-                        <h2>Attendance History</h2>
-                        {(
-                          [
-                            ["today", "Today"],
-                            ["yesterday", "Yesterday"],
-                            ["this_week", "This Week"],
-                            ["this_month", "This Month"],
-                            ["last_month", "Last Month"],
-                            ["custom", "Custom"],
-                          ] as const
-                        ).map(([k, label]) => (
-                          <button
-                            key={k}
-                            type="button"
-                            className={preset === k ? "wmain" : ""}
-                            onClick={() => setPreset(k)}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                      {preset === "custom" && (
-                        <div className="wrow">
-                          <input
-                            type="date"
-                            aria-label="From date"
-                            value={customFrom}
-                            max={me.date}
-                            onChange={(e) => setCustomFrom(e.target.value)}
+                            aria-hidden="true"
+                            className="emp-cal-before"
+                            style={style}
                           />
-                          <input
-                            type="date"
-                            aria-label="To date"
-                            value={customTo}
-                            max={me.date}
-                            onChange={(e) => setCustomTo(e.target.value)}
-                          />
-                        </div>
-                      )}
-                      {rangeBusy && <p>Loading history…</p>}
-                      {!rangeBusy &&
-                        enumerateDatesDesc(
-                          activeRange.from,
-                          activeRange.to,
-                        ).map((dt) => {
-                          const dayRow = historySource.days.find(
-                            (x) => x.work_date === dt,
-                          );
-                          const dSess = historySource.sessions.filter(
-                            (s) =>
-                              s.work_date === dt && s.status !== "cancelled",
-                          );
-                          const dRep = historySource.work_reports.find(
-                            (r) => r.work_date === dt,
-                          );
-                          const daily = computeDailyEarningsSummary({
-                            date: dt,
-                            day: dayRow,
-                            daySessions: dSess,
-                            emp: me.employee,
-                            weekOff: me.weekly_off ?? 0,
-                            policy: me.proration_policy ?? "calendar_days",
-                            monthWorkingDays: c.working,
-                            monthLength: period(c.month).length,
-                          });
-                          const isOpen = expandedDate === dt;
-                          return (
-                            <div key={dt} className="wbox">
-                              <div className="wrow">
-                                <b>{dt}</b>
-                                <span className={"wt " + daily.status}>
-                                  {labels[
-                                    daily.status as keyof typeof labels
-                                  ] ?? daily.status}
-                                </span>
-                                <small>{daily.completed_slots} slots</small>
-                                <small>{daily.actual_hours}h actual</small>
-                                <small>{daily.payable_hours}h payable</small>
-                                <small>
-                                  {dRep ? "Report saved" : "No report"}
-                                </small>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setExpandedDate(isOpen ? null : dt)
-                                  }
-                                >
-                                  {isOpen ? "Hide" : "Details"}
-                                </button>
-                              </div>
-                              {isOpen && (
-                                <div>
-                                  {dSess.length === 0 ? (
-                                    <small>No recorded slots.</small>
-                                  ) : (
-                                    dSess.map((s) => {
-                                      const pSec = sessionPayableSeconds(s);
-                                      return (
-                                        <div key={s.id} className="wrow">
-                                          <small>
-                                            Slot {s.session_number}
-                                            {s.work_topic
-                                              ? ` — ${s.work_topic}`
-                                              : ""}{" "}
-                                            ({clock(s.clock_in, me.timezone)} –{" "}
-                                            {s.clock_out
-                                              ? clock(s.clock_out, me.timezone)
-                                              : "active"}
-                                            {s.checkout_method
-                                              ? `, ${s.checkout_method}`
-                                              : ""}
-                                            )
-                                          </small>
-                                          <small>
-                                            {Math.round(pSec / 60)}m payable
-                                            {isHourly
-                                              ? ` · ${formatMoney(calculateSlotHourlyEarnings(pSec, hourlyRate), "INR")}`
-                                              : ""}
-                                          </small>
-                                        </div>
-                                      );
-                                    })
-                                  )}
-                                  {dRep && (
-                                    <p>
-                                      <small>
-                                        <b>Work report:</b> {dRep.content}
-                                      </small>
-                                    </p>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        })}
-                    </section>
-                  </>
-                )}
-
-                {tab === "reports" && (
-                  <>
-                    {me.work_reports_enabled !== false ? (
-                      <section className="wbox">
-                        <div className="wrow">
-                          <h2>Daily Work Report ({me.date})</h2>
-                          {todayReport && (
-                            <small>
-                              Updated{" "}
-                              {clock(todayReport.updated_at, me.timezone)}
-                            </small>
-                          )}
-                        </div>
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            const trimmed = reportText.trim();
-                            if (!trimmed) {
-                              setError(
-                                "Please enter your daily work report before saving.",
-                              );
-                              return;
-                            }
-                            void act("report", {
-                              date: me.date,
-                              content: trimmed,
-                            });
-                          }}
+                        );
+                      }
+                      const badgeClass =
+                        key in labels ? key : "pending";
+                      return (
+                        <span
+                          key={i}
+                          title={plainStatusLabel(key)}
+                          className={badgeClass}
+                          style={style}
                         >
-                          <textarea
-                            rows={4}
-                            maxLength={4000}
-                            aria-label="Daily Work Report"
-                            placeholder="Describe what you worked on today, topics taught, tasks completed, or remarks…"
-                            value={reportText}
-                            onChange={(e) => {
-                              setReportText(e.target.value);
-                              setReportDirty(true);
-                            }}
-                            style={{
-                              width: "100%",
-                              padding: "8px",
-                              marginBottom: "8px",
-                            }}
-                          />
-                          <div className="wrow">
-                            <small>{reportText.length}/4000 characters</small>
-                            <button
-                              disabled={
-                                busy || (!reportDirty && Boolean(todayReport))
-                              }
-                              className="wmain"
-                              type="submit"
-                            >
-                              Save Work Report
-                            </button>
-                          </div>
-                        </form>
-                      </section>
-                    ) : (
-                      <section className="wbox">
-                        <p>
-                          Daily work reports are disabled by your organisation.
-                        </p>
-                      </section>
-                    )}
-
-                    <section className="wbox">
-                      <div className="wrow">
-                        <h2>Work Reports &amp; Slot Topics History</h2>
-                        {(
-                          [
-                            ["today", "Today"],
-                            ["yesterday", "Yesterday"],
-                            ["this_week", "This Week"],
-                            ["this_month", "This Month"],
-                            ["last_month", "Last Month"],
-                            ["custom", "Custom"],
-                          ] as const
-                        ).map(([k, label]) => (
-                          <button
-                            key={k}
-                            type="button"
-                            className={preset === k ? "wmain" : ""}
-                            onClick={() => setPreset(k)}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                      {preset === "custom" && (
-                        <div className="wrow">
-                          <input
-                            type="date"
-                            aria-label="From date"
-                            value={customFrom}
-                            max={me.date}
-                            onChange={(e) => setCustomFrom(e.target.value)}
-                          />
-                          <input
-                            type="date"
-                            aria-label="To date"
-                            value={customTo}
-                            max={me.date}
-                            onChange={(e) => setCustomTo(e.target.value)}
-                          />
-                        </div>
-                      )}
-                      {rangeBusy && <p>Loading reports…</p>}
-                      {!rangeBusy &&
-                        enumerateDatesDesc(
-                          activeRange.from,
-                          activeRange.to,
-                        ).map((dt) => {
-                          const dRep = historySource.work_reports.find(
-                            (r) => r.work_date === dt,
-                          );
-                          const dTopics = historySource.sessions.filter(
-                            (s) =>
-                              s.work_date === dt &&
-                              s.status !== "cancelled" &&
-                              Boolean(s.work_topic),
-                          );
-                          if (!dRep && dTopics.length === 0) return null;
-                          return (
-                            <div key={dt} className="wbox">
-                              <div className="wrow">
-                                <b>{dt}</b>
-                                <small>{dTopics.length} slot topics</small>
-                              </div>
-                              {dTopics.length > 0 && (
-                                <div>
-                                  <small>
-                                    <b>Slot teaching / work topics:</b>
-                                  </small>
-                                  {dTopics.map((s) => (
-                                    <div key={s.id} className="wrow">
-                                      <small>
-                                        Slot {s.session_number}:{" "}
-                                        {s.work_topic}
-                                      </small>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                              {dRep && (
-                                <p>
-                                  <small>
-                                    <b>Daily work report:</b> {dRep.content}
-                                  </small>
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })}
-                    </section>
-                  </>
-                )}
-
-                {tab === "earnings" && (
-                  <>
-                    {monthlyBreakdown && (
-                      <section className="wbox">
-                        <h2>Monthly Earnings Dashboard ({c.month})</h2>
-                        <small>
-                          Rate · {c.type.replaceAll("_", " ")} (Estimated vs
-                          Approved vs Paid)
-                        </small>
-                        <h1>{formatMoney(c.rate, "INR")}</h1>
-                        <p>
-                          Completed slots:{" "}
-                          <b>{monthlyBreakdown.completed_slots}</b> · Actual:{" "}
-                          <b>{monthlyBreakdown.actual_hours}h</b> · Payable:{" "}
-                          <b>{monthlyBreakdown.payable_hours}h</b>
-                        </p>
-                        <p>
-                          Estimated monthly earnings:{" "}
-                          <b>
-                            {formatMoney(
-                              monthlyBreakdown.estimated_monthly_earnings,
-                              "INR",
-                            )}
-                          </b>
-                        </p>
-                        <p>
-                          Approved salary:{" "}
-                          <b>
-                            {monthlyBreakdown.approved_salary === null
-                              ? c.blocked
-                              : formatMoney(
-                                  monthlyBreakdown.approved_salary,
-                                  "INR",
-                                )}
-                          </b>{" "}
-                          · Paid:{" "}
-                          <b>
-                            {formatMoney(monthlyBreakdown.paid_salary, "INR")}
-                          </b>{" "}
-                          · Outstanding:{" "}
-                          <b>
-                            {formatMoney(
-                              monthlyBreakdown.outstanding_salary,
-                              "INR",
-                            )}
-                          </b>
-                        </p>
-                        <small>
-                          Estimated earnings are provisional until payroll is
-                          approved and finalized.
-                        </small>
-                      </section>
-                    )}
-                    <section className="wbox">
-                      <div className="wrow">
-                        <h2>Daily Earnings Breakdown</h2>
-                        {(
-                          [
-                            ["today", "Today"],
-                            ["yesterday", "Yesterday"],
-                            ["this_week", "This Week"],
-                            ["this_month", "This Month"],
-                            ["last_month", "Last Month"],
-                            ["custom", "Custom"],
-                          ] as const
-                        ).map(([k, label]) => (
-                          <button
-                            key={k}
-                            type="button"
-                            className={preset === k ? "wmain" : ""}
-                            onClick={() => setPreset(k)}
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                      {preset === "custom" && (
-                        <div className="wrow">
-                          <input
-                            type="date"
-                            aria-label="From date"
-                            value={customFrom}
-                            max={me.date}
-                            onChange={(e) => setCustomFrom(e.target.value)}
-                          />
-                          <input
-                            type="date"
-                            aria-label="To date"
-                            value={customTo}
-                            max={me.date}
-                            onChange={(e) => setCustomTo(e.target.value)}
-                          />
-                        </div>
-                      )}
-                      {rangeBusy && <p>Loading earnings…</p>}
-                      {!rangeBusy &&
-                        enumerateDatesDesc(
-                          activeRange.from,
-                          activeRange.to,
-                        ).map((dt) => {
-                          const dayRow = historySource.days.find(
-                            (x) => x.work_date === dt,
-                          );
-                          const dSess = historySource.sessions.filter(
-                            (s) =>
-                              s.work_date === dt && s.status !== "cancelled",
-                          );
-                          const daily = computeDailyEarningsSummary({
-                            date: dt,
-                            day: dayRow,
-                            daySessions: dSess,
-                            emp: me.employee,
-                            weekOff: me.weekly_off ?? 0,
-                            policy: me.proration_policy ?? "calendar_days",
-                            monthWorkingDays: c.working,
-                            monthLength: period(c.month).length,
-                          });
-                          return (
-                            <div key={dt} className="wrow person">
-                              <b>{dt}</b>
-                              <small>
-                                {daily.completed_slots} slots ·{" "}
-                                {daily.payable_hours}h payable
-                              </small>
-                              <b>
-                                Est.{" "}
-                                {formatMoney(daily.estimated_earnings, "INR")}
-                              </b>
-                            </div>
-                          );
-                        })}
-                    </section>
-                  </>
-                )}
-
-                {tab === "slips" && (
-                  <section className="wbox">
-                    <div className="wrow">
-                      <h2>My Salary Slips</h2>
-                      <small>Issued &amp; paid salary slips</small>
-                    </div>
-                    {slipsPage.loading && !slipsPage.loaded && (
-                      <p>Loading salary slips…</p>
-                    )}
-                    {slipsPage.loaded && slipsPage.items.length === 0 && (
-                      <p>No issued salary slips.</p>
-                    )}
-                    {slipsPage.items.map((h) => (
-                      <div key={h.id} className="wrow person">
-                        <div>
-                          <b>
-                            {h.pay_month} / {h.pay_year} · {h.slip_number}
-                          </b>
-                          <div>
-                            <small>
-                              {h.issue_date ? `Issued ${h.issue_date}` : ""}
-                              {h.payment_date
-                                ? ` · Paid ${h.payment_date}`
-                                : ""}
-                            </small>
-                          </div>
-                        </div>
-                        <span>
-                          {formatMoney(Number(h.net_pay), "INR")} ·{" "}
-                          {h.status === "paid" ? "Paid" : "Issued"}
+                          {i + 1}
                         </span>
-                        <button
-                          disabled={busy}
-                          onClick={() => void act("pdf", { id: h.id })}
-                        >
-                          Download PDF
-                        </button>
-                      </div>
+                      );
+                    })}
+                  </div>
+                  <div className="wrow">
+                    {Object.entries(labels).map(([k, l]) => (
+                      <span key={k} className={"wt " + k}>
+                        {l} · {c.calendar.filter((x) => x === k).length}
+                      </span>
                     ))}
-                    {slipsPage.hasMore && (
-                      <div className="wrow">
-                        <button
-                          type="button"
-                          disabled={slipsPage.loading}
-                          onClick={() =>
-                            void loadSlips(slipsPage.items.length, true)
-                          }
-                        >
-                          {slipsPage.loading ? "Loading…" : "Load more"}
-                        </button>
-                      </div>
-                    )}
-                  </section>
-                )}
+                  </div>
+                </section>
 
-                {tab === "profile" && (
-                  <section className="wbox">
-                    <div className="wrow">
-                      <h2>My Profile (Read-only)</h2>
+                <section className="wbox">
+                  <div className="wrow">
+                    <h2>Attendance &amp; Reports History</h2>
+                    {(
+                      [
+                        ["today", "Today"],
+                        ["yesterday", "Yesterday"],
+                        ["this_week", "This Week"],
+                        ["this_month", "This Month"],
+                        ["last_month", "Last Month"],
+                        ["custom", "Custom"],
+                      ] as const
+                    ).map(([k, label]) => (
                       <button
+                        key={k}
                         type="button"
-                        disabled={profileBusy}
-                        onClick={() => {
-                          if (revealedProfile) {
-                            setRevealedProfile(null);
-                          } else {
-                            void loadProfile(true);
-                          }
-                        }}
+                        className={preset === k ? "wmain" : ""}
+                        onClick={() => setPreset(k)}
                       >
-                        {profileBusy
-                          ? "Loading…"
-                          : revealedProfile
-                            ? "Hide sensitive details"
-                            : "Show sensitive details"}
+                        {label}
                       </button>
+                    ))}
+                  </div>
+                  {preset === "custom" && (
+                    <div className="wrow">
+                      <input
+                        type="date"
+                        aria-label="From date"
+                        value={customFrom}
+                        min={joinDate ?? undefined}
+                        max={me.date}
+                        onChange={(e) => setCustomFrom(e.target.value)}
+                      />
+                      <input
+                        type="date"
+                        aria-label="To date"
+                        value={customTo}
+                        min={joinDate ?? undefined}
+                        max={me.date}
+                        onChange={(e) => setCustomTo(e.target.value)}
+                      />
                     </div>
-                    {!activeProfile ? (
-                      <p>Loading profile…</p>
-                    ) : (
-                      <div className="wcolumns">
-                        <div className="wbox">
-                          <h3>Personal &amp; Communication</h3>
-                          <p>
-                            Name: <b>{activeProfile.full_name}</b>
-                          </p>
-                          <p>
-                            Email: <b>{activeProfile.email || "—"}</b>
-                          </p>
-                          <p>
-                            Phone: <b>{activeProfile.phone || "—"}</b>
-                          </p>
-                          <p>
-                            WhatsApp:{" "}
-                            <b>
-                              {activeProfile.whatsapp_number
-                                ? `${activeProfile.whatsapp_country_code ?? "+91"} ${activeProfile.whatsapp_number}`
-                                : "—"}
-                            </b>
-                          </p>
-                          <p>
-                            WhatsApp consent:{" "}
-                            <b>
-                              {activeProfile.whatsapp_consent ? "Yes" : "No"}
-                            </b>{" "}
-                            · Verified:{" "}
-                            <b>
-                              {activeProfile.whatsapp_verified ? "Yes" : "No"}
-                            </b>
-                          </p>
-                        </div>
-                        <div className="wbox">
-                          <h3>Employment &amp; Salary</h3>
-                          <p>
-                            Employee ID: <b>{activeProfile.employee_code}</b>
-                          </p>
-                          <p>
-                            Designation:{" "}
-                            <b>{activeProfile.designation || "—"}</b>
-                          </p>
-                          <p>
-                            Department:{" "}
-                            <b>{activeProfile.department || "—"}</b>
-                          </p>
-                          <p>
-                            Joining date:{" "}
-                            <b>{activeProfile.joining_date || "—"}</b>
-                          </p>
-                          <p>
-                            Employment type:{" "}
-                            <b>
-                              {activeProfile.employment_type.replaceAll(
-                                "_",
-                                " ",
+                  )}
+                  {rangeBusy && (
+                    <>
+                      <div className="emp-skel" />
+                      <div className="emp-skel" />
+                    </>
+                  )}
+                  {!rangeBusy &&
+                    enumerateDatesDesc(activeRange.from, activeRange.to)
+                      .filter((dt) => !joinDate || dt >= joinDate)
+                      .map((dt) => {
+                        const dayRow = historySource.days.find(
+                          (x) => x.work_date === dt,
+                        );
+                        const dSess = historySource.sessions.filter(
+                          (s) => s.work_date === dt && s.status !== "cancelled",
+                        );
+                        const dRep = historySource.work_reports.find(
+                          (r) => r.work_date === dt,
+                        );
+                        const daily = computeDailyEarningsSummary({
+                          date: dt,
+                          day: dayRow,
+                          daySessions: dSess,
+                          emp: me.employee,
+                          weekOff: me.weekly_off ?? 0,
+                          policy: me.proration_policy ?? "calendar_days",
+                          monthWorkingDays: c.working,
+                          monthLength: period(c.month).length,
+                        });
+                        const isOpen = expandedDate === dt;
+                        return (
+                          <div key={dt} className="wbox">
+                            <div className="wrow">
+                              <b>{dt}</b>
+                              <span
+                                className={
+                                  "wt " +
+                                  (daily.status in labels
+                                    ? daily.status
+                                    : "pending")
+                                }
+                              >
+                                {plainStatusLabel(daily.status)}
+                              </span>
+                              {showSlots && (
+                                <small>
+                                  {daily.completed_slots} slots ·{" "}
+                                  {daily.actual_hours}h actual ·{" "}
+                                  {daily.payable_hours}h payable
+                                </small>
                               )}
-                            </b>{" "}
-                            · Status: <b>{activeProfile.status}</b>
-                          </p>
-                          <p>
-                            Salary type:{" "}
-                            <b>
-                              {activeProfile.salary_type.replaceAll("_", " ")}
-                            </b>{" "}
-                            · Rate:{" "}
-                            <b>
-                              {formatMoney(
-                                Number(
-                                  activeProfile.salary_rate ||
-                                    activeProfile.basic_salary ||
-                                    0,
-                                ),
-                                "INR",
-                              )}
-                            </b>
-                          </p>
-                          <p>
-                            Payment method:{" "}
-                            <b>
-                              {activeProfile.payment_method.replaceAll(
-                                "_",
-                                " ",
-                              )}
-                            </b>
-                          </p>
-                        </div>
-                        <div className="wbox">
-                          <h3>Banking &amp; Statutory</h3>
-                          <p>
-                            Bank:{" "}
-                            <b>{activeProfile.bank_details?.bank_name || "—"}</b>
-                          </p>
-                          <p>
-                            Account holder:{" "}
-                            <b>
-                              {activeProfile.bank_details?.account_holder ||
-                                "—"}
-                            </b>
-                          </p>
-                          <p>
-                            Account number:{" "}
-                            <b>
-                              {activeProfile.bank_details?.account_number ||
-                                "—"}
-                            </b>
-                          </p>
-                          <p>
-                            IFSC:{" "}
-                            <b>{activeProfile.bank_details?.ifsc_code || "—"}</b>
-                          </p>
-                          <p>
-                            UPI ID: <b>{activeProfile.upi_id || "—"}</b>
-                          </p>
-                          <p>
-                            PAN: <b>{activeProfile.pan || "—"}</b> · UAN:{" "}
-                            <b>{activeProfile.uan || "—"}</b>
-                          </p>
-                        </div>
-                      </div>
-                    )}
-                  </section>
-                )}
+                              <small>
+                                {dRep ? "Report saved" : "No report"}
+                              </small>
+                              <button
+                                type="button"
+                                aria-expanded={isOpen}
+                                onClick={() =>
+                                  setExpandedDate(isOpen ? null : dt)
+                                }
+                              >
+                                {isOpen ? "Hide" : "Details"}
+                              </button>
+                            </div>
+                            {isOpen && (
+                              <div style={{ marginTop: "10px" }}>
+                                {showSlots && (
+                                  <div style={{ marginBottom: "10px" }}>
+                                    <small>
+                                      <b>Slots &amp; Teaching Topics</b>
+                                    </small>
+                                    {dSess.length === 0 ? (
+                                      <small>No recorded slots.</small>
+                                    ) : (
+                                      dSess.map((s) => {
+                                        const pSec = sessionPayableSeconds(s);
+                                        return (
+                                          <div
+                                            key={s.id}
+                                            className="wrow person"
+                                          >
+                                            <div className="identity">
+                                              <b>
+                                                Slot {s.session_number}
+                                                {s.work_topic
+                                                  ? ` — ${s.work_topic}`
+                                                  : ""}
+                                              </b>
+                                              <small>
+                                                {clock(s.clock_in, me.timezone)}{" "}
+                                                –{" "}
+                                                {s.clock_out
+                                                  ? clock(
+                                                      s.clock_out,
+                                                      me.timezone,
+                                                    )
+                                                  : "Active"}
+                                                {s.checkout_method
+                                                  ? ` (${s.checkout_method})`
+                                                  : ""}
+                                              </small>
+                                            </div>
+                                            <small>
+                                              {Math.round(pSec / 60)}m payable
+                                            </small>
+                                          </div>
+                                        );
+                                      })
+                                    )}
+                                  </div>
+                                )}
+                                <div className="emp-info-banner">
+                                  <b>Daily Work Report</b>
+                                  {dRep ? (
+                                    <>
+                                      <small>
+                                        Updated{" "}
+                                        {clock(dRep.updated_at, me.timezone)}
+                                      </small>
+                                      <p style={{ paddingBottom: 0 }}>
+                                        {dRep.content}
+                                      </p>
+                                    </>
+                                  ) : (
+                                    <small>No daily report submitted.</small>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                </section>
               </>
             )}
+
+            {tab === "salary" && (
+              <>
+                {monthlyBreakdown && (
+                  <section className="wbox">
+                    <div className="wrow">
+                      <h2>Salary Summary · {c.month}</h2>
+                      <small>{c.type.replaceAll("_", " ")}</small>
+                    </div>
+                    <div className="emp-grid-cards">
+                      <div className="emp-stat">
+                        <small>Estimated (Provisional)</small>
+                        <strong>
+                          {formatMoney(
+                            monthlyBreakdown.estimated_monthly_earnings,
+                            "INR",
+                          )}
+                        </strong>
+                      </div>
+                      <div className="emp-stat">
+                        <small>Approved ({c.month})</small>
+                        <strong>
+                          {monthlyBreakdown.approved_salary === null
+                            ? "Not issued"
+                            : formatMoney(
+                                monthlyBreakdown.approved_salary,
+                                "INR",
+                              )}
+                        </strong>
+                      </div>
+                      <div className="emp-stat">
+                        <small>Paid ({c.month})</small>
+                        <strong>
+                          {formatMoney(monthlyBreakdown.paid_salary, "INR")}
+                        </strong>
+                      </div>
+                      <div className="emp-stat">
+                        <small>Outstanding ({c.month})</small>
+                        <strong>
+                          {formatMoney(
+                            monthlyBreakdown.outstanding_salary,
+                            "INR",
+                          )}
+                        </strong>
+                      </div>
+                    </div>
+                    <small>
+                      Estimated earnings are provisional until payroll is
+                      approved by HR.
+                    </small>
+                  </section>
+                )}
+
+                <section className="wbox">
+                  <div className="wrow">
+                    <h2>Daily Earnings Breakdown</h2>
+                    {(
+                      [
+                        ["today", "Today"],
+                        ["yesterday", "Yesterday"],
+                        ["this_week", "This Week"],
+                        ["this_month", "This Month"],
+                        ["last_month", "Last Month"],
+                        ["custom", "Custom"],
+                      ] as const
+                    ).map(([k, label]) => (
+                      <button
+                        key={k}
+                        type="button"
+                        className={preset === k ? "wmain" : ""}
+                        onClick={() => setPreset(k)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  {preset === "custom" && (
+                    <div className="wrow">
+                      <input
+                        type="date"
+                        aria-label="From date"
+                        value={customFrom}
+                        min={joinDate ?? undefined}
+                        max={me.date}
+                        onChange={(e) => setCustomFrom(e.target.value)}
+                      />
+                      <input
+                        type="date"
+                        aria-label="To date"
+                        value={customTo}
+                        min={joinDate ?? undefined}
+                        max={me.date}
+                        onChange={(e) => setCustomTo(e.target.value)}
+                      />
+                    </div>
+                  )}
+                  {rangeBusy && <div className="emp-skel" />}
+                  {!rangeBusy &&
+                    enumerateDatesDesc(activeRange.from, activeRange.to)
+                      .filter((dt) => !joinDate || dt >= joinDate)
+                      .map((dt) => {
+                        const dayRow = historySource.days.find(
+                          (x) => x.work_date === dt,
+                        );
+                        const dSess = historySource.sessions.filter(
+                          (s) => s.work_date === dt && s.status !== "cancelled",
+                        );
+                        const daily = computeDailyEarningsSummary({
+                          date: dt,
+                          day: dayRow,
+                          daySessions: dSess,
+                          emp: me.employee,
+                          weekOff: me.weekly_off ?? 0,
+                          policy: me.proration_policy ?? "calendar_days",
+                          monthWorkingDays: c.working,
+                          monthLength: period(c.month).length,
+                        });
+                        return (
+                          <div key={dt} className="wrow person">
+                            <div className="identity">
+                              <b>{dt}</b>
+                              <small>
+                                {plainStatusLabel(daily.status)}
+                                {showSlots
+                                  ? ` · ${daily.completed_slots} slots · ${daily.payable_hours}h payable`
+                                  : ""}
+                              </small>
+                            </div>
+                            <b>
+                              Est. {formatMoney(daily.estimated_earnings, "INR")}
+                            </b>
+                          </div>
+                        );
+                      })}
+                </section>
+
+                <section className="wbox">
+                  <div className="wrow">
+                    <h2>Salary Slips</h2>
+                    <small>Issued &amp; paid slips</small>
+                  </div>
+                  {slipsPage.loading && !slipsPage.loaded && (
+                    <div className="emp-skel" />
+                  )}
+                  {slipsPage.loaded && slipsPage.items.length === 0 && (
+                    <p>No issued salary slips yet.</p>
+                  )}
+                  {slipsPage.items.map((h) => (
+                    <div key={h.id} className="wrow person">
+                      <div className="identity">
+                        <b>
+                          {h.pay_month}/{h.pay_year} · {h.slip_number}
+                        </b>
+                        <small>
+                          {h.issue_date ? `Issued ${h.issue_date}` : ""}
+                          {h.payment_date ? ` · Paid ${h.payment_date}` : ""}
+                        </small>
+                      </div>
+                      <span>
+                        {formatMoney(Number(h.net_pay), "INR")} ·{" "}
+                        {h.status === "paid" ? "Paid" : "Issued"}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void act("pdf", { id: h.id })}
+                      >
+                        Download PDF
+                      </button>
+                    </div>
+                  ))}
+                  {slipsPage.hasMore && (
+                    <div className="wrow">
+                      <button
+                        type="button"
+                        disabled={slipsPage.loading}
+                        onClick={() =>
+                          void loadSlips(slipsPage.items.length, true)
+                        }
+                      >
+                        {slipsPage.loading ? "Loading…" : "Load more"}
+                      </button>
+                    </div>
+                  )}
+                </section>
+              </>
+            )}
+
+            {tab === "profile" && (
+              <section className="wbox">
+                <div className="wrow">
+                  <h2>My Profile</h2>
+                  <button
+                    type="button"
+                    disabled={profileBusy}
+                    onClick={() => {
+                      if (revealedProfile) {
+                        setRevealedProfile(null);
+                      } else {
+                        void loadProfile(true);
+                      }
+                    }}
+                  >
+                    {profileBusy
+                      ? "Loading…"
+                      : revealedProfile
+                        ? "Hide sensitive details"
+                        : "Show sensitive details"}
+                  </button>
+                </div>
+                {!activeProfile ? (
+                  <>
+                    <div className="emp-skel" />
+                    <div className="emp-skel" />
+                  </>
+                ) : (
+                  <div className="emp-grid-2">
+                    <div className="wbox">
+                      <h3>Personal &amp; Communication</h3>
+                      <p>
+                        Name: <b>{activeProfile.full_name}</b>
+                      </p>
+                      <p>
+                        Email: <b>{activeProfile.email || "—"}</b>
+                      </p>
+                      <p>
+                        Phone: <b>{activeProfile.phone || "—"}</b>
+                      </p>
+                      <p>
+                        WhatsApp:{" "}
+                        <b>
+                          {activeProfile.whatsapp_number
+                            ? `${activeProfile.whatsapp_country_code ?? "+91"} ${activeProfile.whatsapp_number}`
+                            : "—"}
+                        </b>
+                      </p>
+                      <p>
+                        WhatsApp consent:{" "}
+                        <b>{activeProfile.whatsapp_consent ? "Yes" : "No"}</b> ·
+                        Verified:{" "}
+                        <b>{activeProfile.whatsapp_verified ? "Yes" : "No"}</b>
+                      </p>
+                    </div>
+                    <div className="wbox">
+                      <h3>Employment &amp; Salary</h3>
+                      <p>
+                        Employee ID: <b>{activeProfile.employee_code}</b>
+                      </p>
+                      <p>
+                        Designation: <b>{activeProfile.designation || "—"}</b>
+                      </p>
+                      <p>
+                        Department: <b>{activeProfile.department || "—"}</b>
+                      </p>
+                      <p>
+                        Joining date: <b>{activeProfile.joining_date || "—"}</b>
+                      </p>
+                      <p>
+                        Type:{" "}
+                        <b>
+                          {activeProfile.employment_type.replaceAll("_", " ")}
+                        </b>{" "}
+                        · Status: <b>{activeProfile.status}</b>
+                      </p>
+                      <p>
+                        Salary type:{" "}
+                        <b>{activeProfile.salary_type.replaceAll("_", " ")}</b>{" "}
+                        · Rate:{" "}
+                        <b>
+                          {formatMoney(
+                            Number(
+                              activeProfile.salary_rate ||
+                                activeProfile.basic_salary ||
+                                0,
+                            ),
+                            "INR",
+                          )}
+                        </b>
+                      </p>
+                      <p>
+                        Payment method:{" "}
+                        <b>
+                          {activeProfile.payment_method.replaceAll("_", " ")}
+                        </b>
+                      </p>
+                    </div>
+                    <div className="wbox" style={{ gridColumn: "1 / -1" }}>
+                      <h3>Banking &amp; Statutory (Masked by default)</h3>
+                      <p>
+                        Bank:{" "}
+                        <b>{activeProfile.bank_details?.bank_name || "—"}</b> ·
+                        Account holder:{" "}
+                        <b>
+                          {activeProfile.bank_details?.account_holder || "—"}
+                        </b>
+                      </p>
+                      <p>
+                        Account number:{" "}
+                        <b>
+                          {activeProfile.bank_details?.account_number || "—"}
+                        </b>{" "}
+                        · IFSC:{" "}
+                        <b>{activeProfile.bank_details?.ifsc_code || "—"}</b>
+                      </p>
+                      <p>
+                        UPI ID: <b>{activeProfile.upi_id || "—"}</b> · PAN:{" "}
+                        <b>{activeProfile.pan || "—"}</b> · UAN:{" "}
+                        <b>{activeProfile.uan || "—"}</b>
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </section>
+            )}
+
+            <nav
+              className="emp-bottom-nav"
+              aria-label="Mobile employee navigation"
+            >
+              {(
+                [
+                  ["today", "Today"],
+                  ["attendance", "Attendance"],
+                  ["salary", "Salary"],
+                  ["profile", "Profile"],
+                ] as const
+              ).map(([k, label]) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={tab === k ? "wmain" : ""}
+                  aria-current={tab === k ? "page" : undefined}
+                  onClick={() => switchTab(k)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
           </>
         )
       )}

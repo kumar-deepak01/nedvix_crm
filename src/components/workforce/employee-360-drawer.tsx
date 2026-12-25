@@ -14,6 +14,7 @@ import {
   Clock,
   ChevronDown,
   ChevronUp,
+  Lock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,6 +28,7 @@ import {
   computeDailyEarningsSummary,
   computeMonthlyEarningsBreakdown,
   enumerateDatesDesc,
+  labels,
   period,
   resolveDateRangePreset,
   sessionActualSeconds,
@@ -47,6 +49,12 @@ export type Employee360Seed = {
   department?: string | null;
   status?: string | null;
   joining_date?: string | null;
+};
+
+type LockedPeriod = {
+  pay_year: number;
+  pay_month: number;
+  slip_number: string;
 };
 
 type AdminHistoryResponse = {
@@ -88,6 +96,7 @@ type AdminHistoryResponse = {
     status: string;
     payment_date: string | null;
   }>;
+  locked_periods?: LockedPeriod[];
 };
 
 type TabKey =
@@ -98,16 +107,6 @@ type TabKey =
   | "slips"
   | "profile";
 
-const MARK_LABELS: Record<string, string> = {
-  present: "Present",
-  absent: "Absent",
-  half: "Half Day",
-  leave: "Paid Leave",
-  unpaid: "Unpaid Leave",
-  off: "Weekly Off",
-  pending: "Pending",
-};
-
 const PRESETS: ReadonlyArray<readonly [DateRangePreset, string]> = [
   ["today", "Today"],
   ["yesterday", "Yesterday"],
@@ -116,6 +115,14 @@ const PRESETS: ReadonlyArray<readonly [DateRangePreset, string]> = [
   ["last_month", "Last Month"],
   ["custom", "Custom"],
 ];
+
+function plainStatusLabel(status: string): string {
+  if (status in labels) return labels[status as keyof typeof labels];
+  if (status === "missing") return "Not marked";
+  if (status === "before") return "Before joining";
+  if (status === "future") return "Upcoming";
+  return "Not marked";
+}
 
 async function postWorkforce<T>(
   op: string,
@@ -175,6 +182,7 @@ export function Employee360Drawer({
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
   const [expandedDate, setExpandedDate] = useState<string | null>(null);
+  const [showEmptyDays, setShowEmptyDays] = useState(false);
 
   const [data, setData] = useState<AdminHistoryResponse | null>(null);
   const [rangeCache, setRangeCache] = useState<
@@ -200,8 +208,7 @@ export function Employee360Drawer({
     loaded: boolean;
   }>({ data: null, revealed: null, loading: false, loaded: false });
 
-  // HR correction controls
-  const [correctDate, setCorrectDate] = useState("");
+  // Inline HR correction controls for expanded day
   const [correctMark, setCorrectMark] = useState<Day["mark"]>("present");
   const [correctHours, setCorrectHours] = useState("");
   const [correctSessions, setCorrectSessions] = useState("");
@@ -215,8 +222,32 @@ export function Employee360Drawer({
   const histAbortRef = useRef<AbortController | null>(null);
   const slipsAbortRef = useRef<AbortController | null>(null);
   const profileAbortRef = useRef<AbortController | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
+  const tabScrollRef = useRef<Record<TabKey, number>>({
+    overview: 0,
+    attendance: 0,
+    reports: 0,
+    earnings: 0,
+    slips: 0,
+    profile: 0,
+  });
 
   const empId = employee?.id ?? null;
+
+  // Lock background scroll & support Escape while drawer is open
+  useEffect(() => {
+    if (!empId) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    function onKey(e: KeyboardEvent) {
+      if (e.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [empId, onClose]);
 
   // Reset all employee-specific state immediately on close or employee switch
   useEffect(() => {
@@ -228,6 +259,7 @@ export function Employee360Drawer({
     setCustomFrom("");
     setCustomTo("");
     setExpandedDate(null);
+    setShowEmptyDays(false);
     setData(null);
     setRangeCache({});
     setError("");
@@ -262,7 +294,7 @@ export function Employee360Drawer({
         setRangeCache({ [key]: res });
         setCustomFrom(res.today.slice(0, 7) + "-01");
         setCustomTo(res.today);
-        setCorrectDate(res.today);
+        setExpandedDate(res.today);
       })
       .catch((e) => {
         if (!ac.signal.aborted) {
@@ -434,12 +466,73 @@ export function Employee360Drawer({
 
   const empInfo = data?.employee;
   const tz = data?.timezone ?? "Asia/Kolkata";
+  const joinDate = empInfo?.joining_date ?? employee.joining_date ?? null;
+  const showSlots = Boolean(
+    data &&
+      (data.portal?.slot_based_enabled ||
+        data.employee.salary_type === "hourly" ||
+        data.employee.salary_type === "per_session" ||
+        data.sessions.length > 0),
+  );
   const datesInRange =
     activeRange.from && activeRange.to && activeRange.from <= activeRange.to
-      ? enumerateDatesDesc(activeRange.from, activeRange.to)
+      ? enumerateDatesDesc(activeRange.from, activeRange.to).filter(
+          (dt) => !joinDate || dt >= joinDate,
+        )
       : [];
   const monthStr = (activeRange.to || data?.today || "2026-01-01").slice(0, 7);
   const monthLen = period(monthStr).length;
+
+  function getLockedSlipForDate(dt: string): LockedPeriod | null {
+    if (!canViewSalary) return null;
+    const y = Number(dt.slice(0, 4));
+    const m = Number(dt.slice(5, 7));
+    const fromHistory = (data?.locked_periods ?? []).find(
+      (lp) => lp.pay_year === y && lp.pay_month === m,
+    );
+    if (fromHistory) return fromHistory;
+    const fromSlips = slipsState.items.find(
+      (s) =>
+        s.pay_year === y &&
+        s.pay_month === m &&
+        (s.status === "issued" || s.status === "paid"),
+    );
+    return fromSlips
+      ? {
+          pay_year: fromSlips.pay_year,
+          pay_month: fromSlips.pay_month,
+          slip_number: fromSlips.slip_number,
+        }
+      : null;
+  }
+
+  function switchTab(next: TabKey) {
+    if (scrollBodyRef.current) {
+      tabScrollRef.current[tab] = scrollBodyRef.current.scrollTop;
+    }
+    setTab(next);
+    requestAnimationFrame(() => {
+      if (scrollBodyRef.current) {
+        scrollBodyRef.current.scrollTop = tabScrollRef.current[next] ?? 0;
+      }
+    });
+  }
+
+  function toggleDay(dt: string) {
+    if (expandedDate === dt) {
+      setExpandedDate(null);
+      return;
+    }
+    const existing = data?.days.find((d) => d.work_date === dt);
+    setCorrectMark(existing?.mark ?? "present");
+    setCorrectHours(existing?.hours != null ? String(existing.hours) : "");
+    setCorrectSessions(
+      existing?.sessions != null ? String(existing.sessions) : "",
+    );
+    setCorrectReason("");
+    setAddSlotReason("");
+    setExpandedDate(dt);
+  }
 
   const periodStats = (() => {
     if (!data) {
@@ -544,19 +637,19 @@ export function Employee360Drawer({
     }
   }
 
-  async function handleMarkAttendance(e: React.FormEvent) {
+  async function handleMarkAttendance(e: React.FormEvent, dt: string) {
     e.preventDefault();
-    if (!empId || !correctDate || !correctReason.trim()) {
+    if (!empId || !dt || !correctReason.trim()) {
       setError("Correction reason is required.");
       return;
     }
-    const existing = data?.days.find((d) => d.work_date === correctDate);
+    const existing = data?.days.find((d) => d.work_date === dt);
     setMutating(true);
     setError("");
     setNotice("");
     try {
       await postWorkforce("save", {
-        date: correctDate,
+        date: dt,
         changes: [
           {
             employee_id: empId,
@@ -568,7 +661,7 @@ export function Employee360Drawer({
           },
         ],
       });
-      setNotice("Attendance updated.");
+      setNotice(`Attendance updated for ${dt}.`);
       setCorrectReason("");
       await refreshCurrentRange();
     } catch (err) {
@@ -712,9 +805,30 @@ export function Employee360Drawer({
   const isHourly = empInfo?.salary_type === "hourly";
   const hourlyRate = Number(empInfo?.salary_rate || 0);
 
+  // Split days in Attendance tab into active/recorded days vs empty/unmarked days
+  const attendanceDayEntries = datesInRange.map((dt) => {
+    const dayRow = data?.days.find((d) => d.work_date === dt);
+    const dSess = (data?.sessions ?? []).filter(
+      (s) => s.work_date === dt && s.status !== "cancelled",
+    );
+    const dRep = data?.work_reports.find((r) => r.work_date === dt);
+    const hasActivity = Boolean(dayRow || dSess.length > 0 || dRep);
+    return { dt, dayRow, dSess, dRep, hasActivity };
+  });
+  const activeAttendanceDays = attendanceDayEntries.filter(
+    (x) => x.hasActivity,
+  );
+  const emptyAttendanceDays = attendanceDayEntries.filter(
+    (x) => !x.hasActivity,
+  );
+  const visibleAttendanceDays =
+    showEmptyDays || activeAttendanceDays.length === 0
+      ? attendanceDayEntries
+      : activeAttendanceDays;
+
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px] transition-opacity duration-200 motion-reduce:transition-none"
       role="dialog"
       aria-modal="true"
       aria-label="Employee 360 Dashboard"
@@ -722,45 +836,43 @@ export function Employee360Drawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-full w-full max-w-4xl flex-col bg-background shadow-2xl border-l border-border">
+      <div className="flex h-[100dvh] w-full md:max-w-4xl flex-col bg-background shadow-2xl md:border-l border-border overflow-x-hidden transition-transform duration-200 motion-reduce:transition-none pb-[env(safe-area-inset-bottom)]">
         {/* Compact Employee Header */}
-        <header className="border-b border-border bg-card px-5 py-4">
-          <div className="flex items-start justify-between gap-3">
+        <header className="border-b border-border bg-card px-4 py-3 md:px-5 md:py-4 shrink-0">
+          <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold text-foreground truncate">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h2 className="text-base md:text-lg font-bold text-foreground truncate">
                   {empInfo?.full_name ?? employee.full_name}
                 </h2>
-                <span className="rounded-full bg-orange-500/10 px-2.5 py-0.5 text-xs font-semibold text-orange-700 dark:text-orange-300">
+                <span className="rounded-full bg-orange-500/15 px-2.5 py-0.5 text-xs font-semibold text-orange-800 dark:text-orange-300">
                   {empInfo?.employee_code ?? employee.employee_code ?? "EMP"}
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-xs font-medium capitalize ${
                     (empInfo?.status ?? employee.status ?? "active") === "active"
-                      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                      ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
                       : "bg-muted text-muted-foreground"
                   }`}
                 >
                   {empInfo?.status ?? employee.status ?? "active"}
                 </span>
                 {data?.active_session && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-700 dark:text-emerald-300">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
                     <Clock className="h-3 w-3" />
                     Active Slot {data.active_session.session_number}
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-xs text-muted-foreground">
+              <p className="mt-1 text-xs text-muted-foreground truncate">
                 {empInfo?.designation ?? employee.designation ?? "Employee"}
                 {(empInfo?.department ?? employee.department)
                   ? ` · ${empInfo?.department ?? employee.department}`
                   : ""}
-                {(empInfo?.joining_date ?? employee.joining_date)
-                  ? ` · Joined ${empInfo?.joining_date ?? employee.joining_date}`
-                  : ""}
+                {joinDate ? ` · Joined ${joinDate}` : ""}
               </p>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               {canViewSalary &&
                 data?.can_manage_employees &&
                 onEditEmployee && (
@@ -769,10 +881,10 @@ export function Employee360Drawer({
                     size="sm"
                     variant="outline"
                     onClick={() => onEditEmployee(employee.id)}
-                    className="h-8 text-xs"
+                    className="min-h-[44px] md:min-h-[36px] px-2.5 text-xs"
                   >
-                    <Pencil className="mr-1 h-3.5 w-3.5" />
-                    Edit
+                    <Pencil className="h-3.5 w-3.5 md:mr-1" />
+                    <span className="hidden sm:inline">Edit</span>
                   </Button>
                 )}
               {canViewSalary &&
@@ -782,17 +894,17 @@ export function Employee360Drawer({
                     type="button"
                     size="sm"
                     onClick={() => onGenerateSlip(employee.id)}
-                    className="h-8 text-xs"
+                    className="min-h-[44px] md:min-h-[36px] px-2.5 text-xs"
                   >
-                    <FileText className="mr-1 h-3.5 w-3.5" />
-                    Generate Slip
+                    <FileText className="h-3.5 w-3.5 md:mr-1" />
+                    <span className="hidden sm:inline">Generate Slip</span>
                   </Button>
                 )}
               <button
                 type="button"
                 aria-label="Close Employee 360"
                 onClick={onClose}
-                className="rounded-md p-1.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-orange-600"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -801,15 +913,15 @@ export function Employee360Drawer({
 
           {/* 6 Section Tabs */}
           <nav
-            className="mt-3 flex flex-wrap gap-1 border-b border-border/60 pb-2"
+            className="mt-2.5 flex flex-wrap gap-1 border-b border-border/60 pb-2"
             aria-label="Employee 360 sections"
           >
             {visibleTabs.map(([k, label]) => (
               <button
                 key={k}
                 type="button"
-                onClick={() => setTab(k)}
-                className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                onClick={() => switchTab(k)}
+                className={`min-h-[44px] md:min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
                   tab === k
                     ? "bg-primary text-primary-foreground"
                     : "text-muted-foreground hover:bg-muted hover:text-foreground"
@@ -825,13 +937,13 @@ export function Employee360Drawer({
             tab === "attendance" ||
             tab === "reports" ||
             tab === "earnings") && (
-            <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
               {PRESETS.map(([k, label]) => (
                 <button
                   key={k}
                   type="button"
                   onClick={() => setPreset(k)}
-                  className={`rounded-md border px-2.5 py-1 text-xs ${
+                  className={`min-h-[44px] md:min-h-[32px] rounded-md border px-2.5 py-1 text-xs ${
                     preset === k
                       ? "border-primary bg-primary/10 font-semibold text-primary"
                       : "border-border text-muted-foreground hover:bg-muted"
@@ -841,23 +953,25 @@ export function Employee360Drawer({
                 </button>
               ))}
               {preset === "custom" && (
-                <div className="flex items-center gap-1.5 ml-1">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <Input
                     type="date"
                     aria-label="Filter from date"
                     value={customFrom}
+                    min={joinDate ?? undefined}
                     max={data?.today}
                     onChange={(e) => setCustomFrom(e.target.value)}
-                    className="h-7 w-34 text-xs"
+                    className="min-h-[44px] md:min-h-[32px] w-38 text-base md:text-xs"
                   />
                   <span className="text-xs text-muted-foreground">to</span>
                   <Input
                     type="date"
                     aria-label="Filter to date"
                     value={customTo}
+                    min={joinDate ?? undefined}
                     max={data?.today}
                     onChange={(e) => setCustomTo(e.target.value)}
-                    className="h-7 w-34 text-xs"
+                    className="min-h-[44px] md:min-h-[32px] w-38 text-base md:text-xs"
                   />
                 </div>
               )}
@@ -873,8 +987,11 @@ export function Employee360Drawer({
           )}
         </header>
 
-        {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        {/* Single Scroll Body */}
+        <div
+          ref={scrollBodyRef}
+          className="flex-1 overflow-y-auto overscroll-contain p-4 md:p-5 space-y-4"
+        >
           {error && (
             <div
               role="alert"
@@ -886,7 +1003,7 @@ export function Employee360Drawer({
           {notice && (
             <div
               role="status"
-              className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+              className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300"
             >
               {notice}
             </div>
@@ -902,8 +1019,8 @@ export function Employee360Drawer({
               {/* TAB 1: OVERVIEW */}
               {tab === "overview" && data && (
                 <div className="space-y-4">
-                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                    <div className="rounded-xl border border-border bg-card p-3.5">
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <div className="rounded-xl border border-border bg-card p-3">
                       <p className="text-[11px] text-muted-foreground">
                         Present / Absent
                       </p>
@@ -914,30 +1031,35 @@ export function Employee360Drawer({
                         Leave: {periodStats.leave} · Off: {periodStats.off}
                       </p>
                     </div>
-                    <div className="rounded-xl border border-border bg-card p-3.5">
+                    <div className="rounded-xl border border-border bg-card p-3">
                       <p className="text-[11px] text-muted-foreground">
-                        Completed Slots
+                        {showSlots ? "Completed Slots" : "Work Reports"}
                       </p>
                       <p className="mt-1 text-lg font-bold">
-                        {periodStats.slots}
+                        {showSlots ? periodStats.slots : periodStats.reportsCount}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
-                        Reports: {periodStats.reportsCount}
+                        {showSlots
+                          ? `Reports: ${periodStats.reportsCount}`
+                          : "Selected period"}
                       </p>
                     </div>
-                    <div className="rounded-xl border border-border bg-card p-3.5">
-                      <p className="text-[11px] text-muted-foreground">
-                        Actual / Payable
-                      </p>
-                      <p className="mt-1 text-lg font-bold">
-                        {periodStats.actualHours}h / {periodStats.payableHours}h
-                      </p>
-                      <p className="text-[11px] text-muted-foreground">
-                        Selected period
-                      </p>
-                    </div>
+                    {showSlots && (
+                      <div className="rounded-xl border border-border bg-card p-3">
+                        <p className="text-[11px] text-muted-foreground">
+                          Actual / Payable
+                        </p>
+                        <p className="mt-1 text-lg font-bold">
+                          {periodStats.actualHours}h /{" "}
+                          {periodStats.payableHours}h
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          Selected period
+                        </p>
+                      </div>
+                    )}
                     {canViewSalary && (
-                      <div className="rounded-xl border border-border bg-card p-3.5">
+                      <div className="rounded-xl border border-border bg-card p-3">
                         <p className="text-[11px] text-muted-foreground">
                           Estimated Earnings
                         </p>
@@ -952,9 +1074,9 @@ export function Employee360Drawer({
                   </div>
 
                   {data.active_session && (
-                    <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-4 flex flex-wrap items-center justify-between gap-3">
+                    <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3.5 flex flex-wrap items-center justify-between gap-3">
                       <div>
-                        <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                        <p className="text-xs font-semibold text-emerald-800 dark:text-emerald-300">
                           Currently Checked In — Slot{" "}
                           {data.active_session.session_number}
                         </p>
@@ -984,7 +1106,7 @@ export function Employee360Drawer({
                               reason: reason.trim(),
                             });
                           }}
-                          className="h-8 text-xs"
+                          className="min-h-[44px] md:min-h-[34px] text-xs"
                         >
                           Close Active Session
                         </Button>
@@ -995,8 +1117,7 @@ export function Employee360Drawer({
                   {canViewSalary && monthlySummary && (
                     <div className="rounded-xl border border-border bg-card p-4">
                       <h3 className="text-sm font-semibold">
-                        Current Month Payroll Status (
-                        {data.today.slice(0, 7)})
+                        Current Month Payroll ({data.today.slice(0, 7)})
                       </h3>
                       <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
                         <div>
@@ -1016,7 +1137,7 @@ export function Employee360Drawer({
                           </p>
                           <p className="mt-0.5 text-sm font-semibold">
                             {monthlySummary.approved_salary === null
-                              ? "Not generated"
+                              ? "Not issued"
                               : formatMoney(
                                   monthlySummary.approved_salary,
                                   currency,
@@ -1025,13 +1146,13 @@ export function Employee360Drawer({
                         </div>
                         <div>
                           <p className="text-muted-foreground">Paid Salary</p>
-                          <p className="mt-0.5 text-sm font-semibold text-emerald-600 dark:text-emerald-400">
+                          <p className="mt-0.5 text-sm font-semibold text-emerald-700 dark:text-emerald-400">
                             {formatMoney(monthlySummary.paid_salary, currency)}
                           </p>
                         </div>
                         <div>
                           <p className="text-muted-foreground">Outstanding</p>
-                          <p className="mt-0.5 text-sm font-semibold text-amber-600 dark:text-amber-400">
+                          <p className="mt-0.5 text-sm font-semibold text-amber-700 dark:text-amber-400">
                             {formatMoney(
                               monthlySummary.outstanding_salary,
                               currency,
@@ -1044,392 +1165,467 @@ export function Employee360Drawer({
                 </div>
               )}
 
-              {/* TAB 2: ATTENDANCE + HR CONTROLS */}
+              {/* TAB 2: ATTENDANCE + EXPANDED DAY HR CONTROLS */}
               {tab === "attendance" && data && (
-                <div className="space-y-4">
-                  {/* Date-wise Attendance */}
-                  <div className="space-y-2">
-                    {datesInRange.map((dt) => {
-                      const dayRow = data.days.find((d) => d.work_date === dt);
-                      const dSess = data.sessions.filter(
-                        (s) => s.work_date === dt && s.status !== "cancelled",
-                      );
-                      const dRep = data.work_reports.find(
-                        (r) => r.work_date === dt,
-                      );
-                      const daily = computeDailyEarningsSummary({
-                        date: dt,
-                        day: dayRow,
-                        daySessions: dSess,
-                        emp: data.employee,
-                        weekOff: data.weekly_off ?? 0,
-                        policy: data.proration_policy ?? "calendar_days",
-                        monthWorkingDays: Math.max(1, monthLen - 4),
-                        monthLength: monthLen,
-                      });
-                      const isOpen = expandedDate === dt;
-                      return (
-                        <div
-                          key={dt}
-                          className="rounded-xl border border-border bg-card overflow-hidden"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
-                            <div className="flex items-center gap-2.5">
-                              <span className="font-semibold text-foreground">
-                                {dt}
-                              </span>
-                              <span className="rounded-full bg-muted px-2 py-0.5 font-medium">
-                                {MARK_LABELS[daily.status] ?? daily.status}
-                              </span>
-                              <span className="text-muted-foreground">
-                                {daily.completed_slots} slots ·{" "}
-                                {daily.actual_hours}h actual ·{" "}
-                                {daily.payable_hours}h payable
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-3">
-                              {canViewSalary && (
-                                <span className="font-semibold">
-                                  {formatMoney(
-                                    daily.estimated_earnings,
-                                    currency,
-                                  )}
-                                </span>
-                              )}
-                              <span className="text-muted-foreground">
-                                {dRep ? "Report ✓" : "No report"}
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setExpandedDate(isOpen ? null : dt)
-                                }
-                                className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-muted"
-                              >
-                                {isOpen ? (
-                                  <>
-                                    Hide <ChevronUp className="h-3 w-3" />
-                                  </>
-                                ) : (
-                                  <>
-                                    Slots <ChevronDown className="h-3 w-3" />
-                                  </>
-                                )}
-                              </button>
-                            </div>
-                          </div>
-
-                          {isOpen && (
-                            <div className="border-t border-border bg-muted/20 px-4 py-3 space-y-2 text-xs">
-                              {dSess.length === 0 ? (
-                                <p className="text-muted-foreground">
-                                  No recorded attendance slots on {dt}.
-                                </p>
-                              ) : (
-                                dSess.map((s) => {
-                                  const aSec = sessionActualSeconds(s);
-                                  const pSec = sessionPayableSeconds(s);
-                                  const gSec = Math.max(0, aSec - pSec);
-                                  return (
-                                    <div
-                                      key={s.id}
-                                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2"
-                                    >
-                                      <div>
-                                        <p className="font-medium text-foreground">
-                                          Slot {s.session_number}
-                                          {s.work_topic
-                                            ? ` — ${s.work_topic}`
-                                            : ""}
-                                        </p>
-                                        <p className="text-muted-foreground">
-                                          {fmtClock(s.clock_in, tz)} –{" "}
-                                          {s.clock_out
-                                            ? fmtClock(s.clock_out, tz)
-                                            : "Active"}{" "}
-                                          · {Math.round(aSec / 60)}m actual ·{" "}
-                                          {Math.round(pSec / 60)}m payable ·{" "}
-                                          {Math.round(gSec / 60)}m grace ·{" "}
-                                          {s.checkout_method || "manual"} ·{" "}
-                                          {s.status}
-                                        </p>
-                                      </div>
-                                      <div className="flex items-center gap-2">
-                                        {canViewSalary && isHourly && (
-                                          <span className="font-semibold">
-                                            {formatMoney(
-                                              calculateSlotHourlyEarnings(
-                                                pSec,
-                                                hourlyRate,
-                                              ),
-                                              currency,
-                                            )}
-                                          </span>
-                                        )}
-                                        {data.portal?.active &&
-                                          s.status === "active" && (
-                                            <Button
-                                              type="button"
-                                              size="sm"
-                                              variant="outline"
-                                              disabled={mutating}
-                                              onClick={() => {
-                                                const reason = prompt(
-                                                  "Reason for closing slot:",
-                                                  "Closed by HR",
-                                                );
-                                                if (!reason?.trim()) return;
-                                                void handleAdminSession(
-                                                  "close",
-                                                  {
-                                                    date: s.work_date,
-                                                    sessionId: s.id,
-                                                    clockOut:
-                                                      new Date().toISOString(),
-                                                    reason: reason.trim(),
-                                                  },
-                                                );
-                                              }}
-                                              className="h-7 text-xs"
-                                            >
-                                              Close
-                                            </Button>
-                                          )}
-                                        {data.portal?.active && (
-                                          <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="ghost"
-                                            disabled={mutating}
-                                            onClick={() => {
-                                              const reason = prompt(
-                                                "Reason for cancelling slot:",
-                                                "Cancelled by HR",
-                                              );
-                                              if (!reason?.trim()) return;
-                                              void handleAdminSession(
-                                                "cancel",
-                                                {
-                                                  date: s.work_date,
-                                                  sessionId: s.id,
-                                                  reason: reason.trim(),
-                                                },
-                                              );
-                                            }}
-                                            className="h-7 text-xs text-destructive"
-                                          >
-                                            Cancel
-                                          </Button>
-                                        )}
-                                      </div>
-                                    </div>
-                                  );
-                                })
-                              )}
-                              {dRep && (
-                                <p className="pt-1 text-muted-foreground">
-                                  <b>Work report:</b> {dRep.content}
-                                </p>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* HR Attendance Correction Controls */}
-                  {data.portal?.active ? (
-                    <div className="grid gap-4 sm:grid-cols-2">
-                      <form
-                        onSubmit={handleMarkAttendance}
-                        className="rounded-xl border border-border bg-card p-4 space-y-2.5 text-xs"
-                      >
-                        <h3 className="text-sm font-semibold">
-                          HR Attendance &amp; Hour Override
-                        </h3>
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="space-y-1">
-                            <span>Date</span>
-                            <Input
-                              type="date"
-                              value={correctDate}
-                              max={data.today}
-                              onChange={(e) => setCorrectDate(e.target.value)}
-                              className="h-8 text-xs"
-                              required
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span>Status</span>
-                            <select
-                              value={correctMark}
-                              onChange={(e) =>
-                                setCorrectMark(e.target.value as Day["mark"])
-                              }
-                              className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
-                            >
-                              <option value="present">Present</option>
-                              <option value="absent">Absent</option>
-                              <option value="half">Half Day</option>
-                              <option value="leave">Paid Leave</option>
-                              <option value="unpaid">Unpaid Leave</option>
-                              <option value="off">Weekly Off</option>
-                            </select>
-                          </label>
-                        </div>
-                        <div className="grid grid-cols-2 gap-2">
-                          <label className="space-y-1">
-                            <span>Hours override</span>
-                            <Input
-                              type="number"
-                              min={0}
-                              max={24}
-                              step="0.01"
-                              placeholder="Optional"
-                              value={correctHours}
-                              onChange={(e) => setCorrectHours(e.target.value)}
-                              className="h-8 text-xs"
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span>Sessions override</span>
-                            <Input
-                              type="number"
-                              min={0}
-                              max={100}
-                              placeholder="Optional"
-                              value={correctSessions}
-                              onChange={(e) =>
-                                setCorrectSessions(e.target.value)
-                              }
-                              className="h-8 text-xs"
-                            />
-                          </label>
-                        </div>
-                        <label className="space-y-1 block">
-                          <span>Correction reason *</span>
-                          <Input
-                            type="text"
-                            placeholder="e.g. Verified biometric / faculty class"
-                            value={correctReason}
-                            maxLength={240}
-                            onChange={(e) => setCorrectReason(e.target.value)}
-                            className="h-8 text-xs"
-                            required
-                          />
-                        </label>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          disabled={mutating}
-                          className="h-8 text-xs"
-                        >
-                          Save Attendance Correction
-                        </Button>
-                      </form>
-
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          if (!addSlotReason.trim()) {
-                            setError("Reason is required to add a session.");
-                            return;
-                          }
-                          const dt = correctDate || data.today;
-                          const clockInIso = new Date(
-                            `${dt}T${addSlotIn}:00+05:30`,
-                          ).toISOString();
-                          const clockOutIso = addSlotOut
-                            ? new Date(
-                                `${dt}T${addSlotOut}:00+05:30`,
-                              ).toISOString()
-                            : undefined;
-                          void handleAdminSession("add", {
-                            date: dt,
-                            clockIn: clockInIso,
-                            clockOut: clockOutIso,
-                            reason: addSlotReason.trim(),
-                            workTopic: addSlotTopic.trim() || undefined,
-                          });
-                        }}
-                        className="rounded-xl border border-border bg-card p-4 space-y-2.5 text-xs"
-                      >
-                        <h3 className="text-sm font-semibold">
-                          Add Missed Attendance Slot
-                        </h3>
-                        <div className="grid grid-cols-3 gap-2">
-                          <label className="space-y-1">
-                            <span>Date</span>
-                            <Input
-                              type="date"
-                              value={correctDate}
-                              max={data.today}
-                              onChange={(e) => setCorrectDate(e.target.value)}
-                              className="h-8 text-xs"
-                              required
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span>In (IST)</span>
-                            <Input
-                              type="time"
-                              value={addSlotIn}
-                              onChange={(e) => setAddSlotIn(e.target.value)}
-                              className="h-8 text-xs"
-                              required
-                            />
-                          </label>
-                          <label className="space-y-1">
-                            <span>Out (IST)</span>
-                            <Input
-                              type="time"
-                              value={addSlotOut}
-                              onChange={(e) => setAddSlotOut(e.target.value)}
-                              className="h-8 text-xs"
-                            />
-                          </label>
-                        </div>
-                        <label className="space-y-1 block">
-                          <span>Class / Work topic</span>
-                          <Input
-                            type="text"
-                            placeholder="Optional topic"
-                            value={addSlotTopic}
-                            maxLength={240}
-                            onChange={(e) => setAddSlotTopic(e.target.value)}
-                            className="h-8 text-xs"
-                          />
-                        </label>
-                        <label className="space-y-1 block">
-                          <span>Reason *</span>
-                          <Input
-                            type="text"
-                            placeholder="e.g. Forgot to punch in"
-                            value={addSlotReason}
-                            maxLength={240}
-                            onChange={(e) => setAddSlotReason(e.target.value)}
-                            className="h-8 text-xs"
-                            required
-                          />
-                        </label>
-                        <Button
-                          type="submit"
-                          size="sm"
-                          variant="outline"
-                          disabled={mutating}
-                          className="h-8 text-xs"
-                        >
-                          <Plus className="mr-1 h-3.5 w-3.5" />
-                          Add Missed Slot
-                        </Button>
-                      </form>
-                    </div>
-                  ) : (
+                <div className="space-y-3">
+                  {datesInRange.length === 0 ? (
                     <p className="text-xs text-muted-foreground">
-                      Launch the Employee Portal to enable HR attendance and
-                      slot corrections.
+                      No attendance dates available in this range.
                     </p>
+                  ) : (
+                    <>
+                      {emptyAttendanceDays.length > 0 &&
+                        activeAttendanceDays.length > 0 && (
+                          <div className="flex items-center justify-between rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+                            <span className="text-muted-foreground">
+                              {emptyAttendanceDays.length} unmarked day(s) with
+                              no activity
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowEmptyDays((v) => !v)}
+                              className="font-medium text-primary hover:underline min-h-[36px] px-2"
+                            >
+                              {showEmptyDays ? "Collapse empty" : "Show all"}
+                            </button>
+                          </div>
+                        )}
+
+                      {visibleAttendanceDays.map(
+                        ({ dt, dayRow, dSess, dRep }) => {
+                          const daily = computeDailyEarningsSummary({
+                            date: dt,
+                            day: dayRow,
+                            daySessions: dSess,
+                            emp: data.employee,
+                            weekOff: data.weekly_off ?? 0,
+                            policy: data.proration_policy ?? "calendar_days",
+                            monthWorkingDays: Math.max(1, monthLen - 4),
+                            monthLength: monthLen,
+                          });
+                          const isOpen = expandedDate === dt;
+                          const dayLocked = getLockedSlipForDate(dt);
+                          return (
+                            <div
+                              key={dt}
+                              className="rounded-xl border border-border bg-card overflow-hidden"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="font-semibold text-foreground">
+                                    {dt}
+                                  </span>
+                                  <span className="rounded-full bg-muted px-2 py-0.5 font-medium">
+                                    {plainStatusLabel(daily.status)}
+                                  </span>
+                                  {showSlots && (
+                                    <span className="text-muted-foreground">
+                                      {daily.completed_slots} slots ·{" "}
+                                      {daily.actual_hours}h actual ·{" "}
+                                      {daily.payable_hours}h payable
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2.5">
+                                  {canViewSalary && (
+                                    <span className="font-semibold">
+                                      {formatMoney(
+                                        daily.estimated_earnings,
+                                        currency,
+                                      )}
+                                    </span>
+                                  )}
+                                  <span className="text-muted-foreground">
+                                    {dRep ? "Report ✓" : "No report"}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-expanded={isOpen}
+                                    onClick={() => toggleDay(dt)}
+                                    className="inline-flex min-h-[44px] md:min-h-[32px] items-center gap-1 rounded-md border border-border px-2.5 py-1 hover:bg-muted"
+                                  >
+                                    {isOpen ? (
+                                      <>
+                                        Hide <ChevronUp className="h-3.5 w-3.5" />
+                                      </>
+                                    ) : (
+                                      <>
+                                        Manage{" "}
+                                        <ChevronDown className="h-3.5 w-3.5" />
+                                      </>
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+
+                              {isOpen && (
+                                <div className="border-t border-border bg-muted/20 p-3.5 space-y-3 text-xs">
+                                  {/* Slots */}
+                                  {showSlots && (
+                                    <div className="space-y-2">
+                                      <p className="font-semibold text-foreground">
+                                        Attendance Slots
+                                      </p>
+                                      {dSess.length === 0 ? (
+                                        <p className="text-muted-foreground">
+                                          No recorded attendance slots on {dt}.
+                                        </p>
+                                      ) : (
+                                        dSess.map((s) => {
+                                          const aSec = sessionActualSeconds(s);
+                                          const pSec = sessionPayableSeconds(s);
+                                          const gSec = Math.max(0, aSec - pSec);
+                                          return (
+                                            <div
+                                              key={s.id}
+                                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2"
+                                            >
+                                              <div className="min-w-0">
+                                                <p className="font-medium text-foreground">
+                                                  Slot {s.session_number}
+                                                  {s.work_topic
+                                                    ? ` — ${s.work_topic}`
+                                                    : ""}
+                                                </p>
+                                                <p className="text-muted-foreground">
+                                                  {fmtClock(s.clock_in, tz)} –{" "}
+                                                  {s.clock_out
+                                                    ? fmtClock(s.clock_out, tz)
+                                                    : "Active"}{" "}
+                                                  · {Math.round(aSec / 60)}m
+                                                  actual ·{" "}
+                                                  {Math.round(pSec / 60)}m
+                                                  payable ·{" "}
+                                                  {Math.round(gSec / 60)}m
+                                                  unpaid grace ·{" "}
+                                                  {s.checkout_method ||
+                                                    "manual"}{" "}
+                                                  · {s.status}
+                                                </p>
+                                              </div>
+                                              <div className="flex items-center gap-2">
+                                                {canViewSalary && isHourly && (
+                                                  <span className="font-semibold">
+                                                    {formatMoney(
+                                                      calculateSlotHourlyEarnings(
+                                                        pSec,
+                                                        hourlyRate,
+                                                      ),
+                                                      currency,
+                                                    )}
+                                                  </span>
+                                                )}
+                                                {data.portal?.active &&
+                                                  !dayLocked &&
+                                                  s.status === "active" && (
+                                                    <Button
+                                                      type="button"
+                                                      size="sm"
+                                                      variant="outline"
+                                                      disabled={mutating}
+                                                      onClick={() => {
+                                                        const reason = prompt(
+                                                          "Reason for closing slot:",
+                                                          "Closed by HR",
+                                                        );
+                                                        if (!reason?.trim())
+                                                          return;
+                                                        void handleAdminSession(
+                                                          "close",
+                                                          {
+                                                            date: s.work_date,
+                                                            sessionId: s.id,
+                                                            clockOut:
+                                                              new Date().toISOString(),
+                                                            reason:
+                                                              reason.trim(),
+                                                          },
+                                                        );
+                                                      }}
+                                                      className="min-h-[36px] text-xs"
+                                                    >
+                                                      Close
+                                                    </Button>
+                                                  )}
+                                                {data.portal?.active &&
+                                                  !dayLocked && (
+                                                    <Button
+                                                      type="button"
+                                                      size="sm"
+                                                      variant="ghost"
+                                                      disabled={mutating}
+                                                      onClick={() => {
+                                                        const reason = prompt(
+                                                          "Reason for cancelling slot:",
+                                                          "Cancelled by HR",
+                                                        );
+                                                        if (!reason?.trim())
+                                                          return;
+                                                        void handleAdminSession(
+                                                          "cancel",
+                                                          {
+                                                            date: s.work_date,
+                                                            sessionId: s.id,
+                                                            reason:
+                                                              reason.trim(),
+                                                          },
+                                                        );
+                                                      }}
+                                                      className="min-h-[36px] text-xs text-destructive"
+                                                    >
+                                                      Cancel
+                                                    </Button>
+                                                  )}
+                                              </div>
+                                            </div>
+                                          );
+                                        })
+                                      )}
+                                    </div>
+                                  )}
+
+                                  {/* Daily Work Report (separate from slot topics) */}
+                                  {dRep && (
+                                    <div className="rounded-lg border border-border bg-background p-3">
+                                      <p className="font-semibold text-foreground mb-1">
+                                        Daily Work Report
+                                      </p>
+                                      <p className="whitespace-pre-wrap text-muted-foreground">
+                                        {dRep.content}
+                                      </p>
+                                    </div>
+                                  )}
+
+                                  {/* Inline HR Correction Controls for THIS expanded day */}
+                                  {data.portal?.active ? (
+                                    dayLocked ? (
+                                      <div className="flex items-start gap-2 rounded-lg border border-amber-400/60 bg-amber-500/10 p-3 text-amber-900 dark:text-amber-200">
+                                        <Lock className="h-4 w-4 shrink-0 mt-0.5" />
+                                        <div>
+                                          <p className="font-semibold">
+                                            Attendance locked for{" "}
+                                            {dt.slice(0, 7)}
+                                          </p>
+                                          <p>
+                                            Salary slip{" "}
+                                            <b>{dayLocked.slip_number}</b> has
+                                            already been issued for this month.
+                                            Contact Payroll / HR admin before
+                                            making corrections.
+                                          </p>
+                                        </div>
+                                      </div>
+                                    ) : (
+                                      <div className="grid gap-3 md:grid-cols-2 pt-1">
+                                        <form
+                                          onSubmit={(e) =>
+                                            void handleMarkAttendance(e, dt)
+                                          }
+                                          className="rounded-lg border border-border bg-background p-3 space-y-2"
+                                        >
+                                          <p className="font-semibold">
+                                            HR Attendance &amp; Override ({dt})
+                                          </p>
+                                          <div className="grid grid-cols-3 gap-2">
+                                            <label className="space-y-1">
+                                              <span>Status</span>
+                                              <select
+                                                value={correctMark}
+                                                onChange={(e) =>
+                                                  setCorrectMark(
+                                                    e.target.value as Day["mark"],
+                                                  )
+                                                }
+                                                className="min-h-[44px] md:min-h-[34px] w-full rounded-md border border-input bg-background px-2 text-base md:text-xs"
+                                              >
+                                                <option value="present">
+                                                  Present
+                                                </option>
+                                                <option value="absent">
+                                                  Absent
+                                                </option>
+                                                <option value="half">
+                                                  Half Day
+                                                </option>
+                                                <option value="leave">
+                                                  Paid Leave
+                                                </option>
+                                                <option value="unpaid">
+                                                  Unpaid Leave
+                                                </option>
+                                                <option value="off">
+                                                  Weekly Off
+                                                </option>
+                                              </select>
+                                            </label>
+                                            <label className="space-y-1">
+                                              <span>Hours</span>
+                                              <Input
+                                                type="number"
+                                                min={0}
+                                                max={24}
+                                                step="0.01"
+                                                placeholder="Auto"
+                                                value={correctHours}
+                                                onChange={(e) =>
+                                                  setCorrectHours(
+                                                    e.target.value,
+                                                  )
+                                                }
+                                                className="min-h-[44px] md:min-h-[34px] text-base md:text-xs"
+                                              />
+                                            </label>
+                                            <label className="space-y-1">
+                                              <span>Slots</span>
+                                              <Input
+                                                type="number"
+                                                min={0}
+                                                max={100}
+                                                placeholder="Auto"
+                                                value={correctSessions}
+                                                onChange={(e) =>
+                                                  setCorrectSessions(
+                                                    e.target.value,
+                                                  )
+                                                }
+                                                className="min-h-[44px] md:min-h-[34px] text-base md:text-xs"
+                                              />
+                                            </label>
+                                          </div>
+                                          <label className="space-y-1 block">
+                                            <span>Correction reason *</span>
+                                            <Input
+                                              type="text"
+                                              placeholder="Required reason for audit log"
+                                              value={correctReason}
+                                              maxLength={240}
+                                              onChange={(e) =>
+                                                setCorrectReason(e.target.value)
+                                              }
+                                              className="min-h-[44px] md:min-h-[34px] text-base md:text-xs"
+                                              required
+                                            />
+                                          </label>
+                                          <Button
+                                            type="submit"
+                                            size="sm"
+                                            disabled={mutating}
+                                            className="min-h-[44px] md:min-h-[34px] text-xs"
+                                          >
+                                            Save Correction
+                                          </Button>
+                                        </form>
+
+                                        <form
+                                          onSubmit={(e) => {
+                                            e.preventDefault();
+                                            if (!addSlotReason.trim()) {
+                                              setError(
+                                                "Reason is required to add a session.",
+                                              );
+                                              return;
+                                            }
+                                            const clockInIso = new Date(
+                                              `${dt}T${addSlotIn}:00+05:30`,
+                                            ).toISOString();
+                                            const clockOutIso = addSlotOut
+                                              ? new Date(
+                                                  `${dt}T${addSlotOut}:00+05:30`,
+                                                ).toISOString()
+                                              : undefined;
+                                            void handleAdminSession("add", {
+                                              date: dt,
+                                              clockIn: clockInIso,
+                                              clockOut: clockOutIso,
+                                              reason: addSlotReason.trim(),
+                                              workTopic:
+                                                addSlotTopic.trim() ||
+                                                undefined,
+                                            });
+                                          }}
+                                          className="rounded-lg border border-border bg-background p-3 space-y-2"
+                                        >
+                                          <p className="font-semibold">
+                                            Add Missed Slot ({dt})
+                                          </p>
+                                          <div className="grid grid-cols-2 gap-2">
+                                            <label className="space-y-1">
+                                              <span>In (IST)</span>
+                                              <Input
+                                                type="time"
+                                                value={addSlotIn}
+                                                onChange={(e) =>
+                                                  setAddSlotIn(e.target.value)
+                                                }
+                                                className="min-h-[44px] md:min-h-[34px] text-base md:text-xs"
+                                                required
+                                              />
+                                            </label>
+                                            <label className="space-y-1">
+                                              <span>Out (IST)</span>
+                                              <Input
+                                                type="time"
+                                                value={addSlotOut}
+                                                onChange={(e) =>
+                                                  setAddSlotOut(e.target.value)
+                                                }
+                                                className="min-h-[44px] md:min-h-[34px] text-base md:text-xs"
+                                              />
+                                            </label>
+                                          </div>
+                                          <label className="space-y-1 block">
+                                            <span>Class / Work topic</span>
+                                            <Input
+                                              type="text"
+                                              placeholder="Optional topic"
+                                              value={addSlotTopic}
+                                              maxLength={240}
+                                              onChange={(e) =>
+                                                setAddSlotTopic(e.target.value)
+                                              }
+                                              className="min-h-[44px] md:min-h-[34px] text-base md:text-xs"
+                                            />
+                                          </label>
+                                          <label className="space-y-1 block">
+                                            <span>Reason *</span>
+                                            <Input
+                                              type="text"
+                                              placeholder="Required reason for audit log"
+                                              value={addSlotReason}
+                                              maxLength={240}
+                                              onChange={(e) =>
+                                                setAddSlotReason(e.target.value)
+                                              }
+                                              className="min-h-[44px] md:min-h-[34px] text-base md:text-xs"
+                                              required
+                                            />
+                                          </label>
+                                          <Button
+                                            type="submit"
+                                            size="sm"
+                                            variant="outline"
+                                            disabled={mutating}
+                                            className="min-h-[44px] md:min-h-[34px] text-xs"
+                                          >
+                                            <Plus className="mr-1 h-3.5 w-3.5" />
+                                            Add Missed Slot
+                                          </Button>
+                                        </form>
+                                      </div>
+                                    )
+                                  ) : (
+                                    <p className="text-muted-foreground">
+                                      Launch the Employee Portal to enable HR
+                                      attendance and slot corrections.
+                                    </p>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        },
+                      )}
+                    </>
                   )}
                 </div>
               )}
@@ -1437,74 +1633,80 @@ export function Employee360Drawer({
               {/* TAB 3: WORK REPORTS */}
               {tab === "reports" && data && (
                 <div className="space-y-3">
-                  {datesInRange.map((dt) => {
-                    const dayRow = data.days.find((d) => d.work_date === dt);
-                    const dRep = data.work_reports.find(
-                      (r) => r.work_date === dt,
-                    );
-                    const dTopics = data.sessions.filter(
-                      (s) =>
-                        s.work_date === dt &&
-                        s.status !== "cancelled" &&
-                        Boolean(s.work_topic),
-                    );
-                    return (
-                      <div
-                        key={dt}
-                        className="rounded-xl border border-border bg-card p-4 space-y-2 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-foreground">
-                              {dt}
-                            </span>
-                            <span className="rounded-full bg-muted px-2 py-0.5">
-                              {dayRow
-                                ? MARK_LABELS[dayRow.mark] ?? dayRow.mark
-                                : "Not marked"}
-                            </span>
+                  {datesInRange.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">
+                      No dates in selected range.
+                    </p>
+                  ) : (
+                    datesInRange.map((dt) => {
+                      const dayRow = data.days.find((d) => d.work_date === dt);
+                      const dRep = data.work_reports.find(
+                        (r) => r.work_date === dt,
+                      );
+                      const dTopics = data.sessions.filter(
+                        (s) =>
+                          s.work_date === dt &&
+                          s.status !== "cancelled" &&
+                          Boolean(s.work_topic),
+                      );
+                      return (
+                        <div
+                          key={dt}
+                          className="rounded-xl border border-border bg-card p-3.5 space-y-2 text-xs"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-foreground">
+                                {dt}
+                              </span>
+                              <span className="rounded-full bg-muted px-2 py-0.5">
+                                {dayRow
+                                  ? plainStatusLabel(dayRow.mark)
+                                  : "Not marked"}
+                              </span>
+                            </div>
+                            {dRep ? (
+                              <span className="text-muted-foreground">
+                                Submitted {fmtDateTime(dRep.created_at, tz)} ·
+                                Updated {fmtDateTime(dRep.updated_at, tz)}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                No daily report submitted
+                              </span>
+                            )}
                           </div>
-                          {dRep ? (
-                            <span className="text-muted-foreground">
-                              Submitted {fmtDateTime(dRep.created_at, tz)} ·
-                              Updated {fmtDateTime(dRep.updated_at, tz)}
-                            </span>
-                          ) : (
-                            <span className="text-muted-foreground">
-                              No daily report submitted
-                            </span>
+                          {dTopics.length > 0 && (
+                            <div className="rounded-lg bg-muted/30 p-2.5 space-y-1">
+                              <p className="font-medium text-foreground">
+                                Slot Teaching / Work Topics
+                              </p>
+                              {dTopics.map((s) => (
+                                <p key={s.id} className="text-muted-foreground">
+                                  Slot {s.session_number} (
+                                  {fmtClock(s.clock_in, tz)}–
+                                  {s.clock_out
+                                    ? fmtClock(s.clock_out, tz)
+                                    : "Active"}
+                                  ): {s.work_topic}
+                                </p>
+                              ))}
+                            </div>
+                          )}
+                          {dRep && (
+                            <div className="rounded-lg border border-border/70 p-2.5">
+                              <p className="font-medium text-foreground mb-1">
+                                Daily Work Report
+                              </p>
+                              <p className="whitespace-pre-wrap text-muted-foreground">
+                                {dRep.content}
+                              </p>
+                            </div>
                           )}
                         </div>
-                        {dTopics.length > 0 && (
-                          <div className="rounded-lg bg-muted/30 p-2.5 space-y-1">
-                            <p className="font-medium text-foreground">
-                              Slot Teaching / Work Topics
-                            </p>
-                            {dTopics.map((s) => (
-                              <p key={s.id} className="text-muted-foreground">
-                                Slot {s.session_number} (
-                                {fmtClock(s.clock_in, tz)}–
-                                {s.clock_out
-                                  ? fmtClock(s.clock_out, tz)
-                                  : "Active"}
-                                ): {s.work_topic}
-                              </p>
-                            ))}
-                          </div>
-                        )}
-                        {dRep && (
-                          <div className="rounded-lg border border-border/70 p-2.5">
-                            <p className="font-medium text-foreground mb-1">
-                              Daily Work Report
-                            </p>
-                            <p className="whitespace-pre-wrap text-muted-foreground">
-                              {dRep.content}
-                            </p>
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
+                      );
+                    })
+                  )}
                 </div>
               )}
 
@@ -1513,7 +1715,7 @@ export function Employee360Drawer({
                 <div className="space-y-4">
                   {monthlySummary && (
                     <div className="rounded-xl border border-border bg-card p-4 text-xs space-y-2">
-                      <div className="flex items-center justify-between">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <h3 className="text-sm font-semibold">
                           Earnings Summary (Rate:{" "}
                           {formatMoney(
@@ -1533,7 +1735,7 @@ export function Employee360Drawer({
                       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-1">
                         <div>
                           <p className="text-muted-foreground">
-                            Period Estimated
+                            Period Estimated (Provisional)
                           </p>
                           <p className="font-semibold text-sm">
                             {formatMoney(
@@ -1544,7 +1746,7 @@ export function Employee360Drawer({
                         </div>
                         <div>
                           <p className="text-muted-foreground">
-                            Monthly Estimated
+                            Monthly Estimated (Provisional)
                           </p>
                           <p className="font-semibold text-sm">
                             {formatMoney(
@@ -1578,10 +1780,6 @@ export function Employee360Drawer({
                           </p>
                         </div>
                       </div>
-                      <p className="text-[11px] text-muted-foreground">
-                        Estimated earnings are provisional and separate from
-                        finalized/approved salary slips.
-                      </p>
                     </div>
                   )}
 
@@ -1611,11 +1809,13 @@ export function Employee360Drawer({
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-semibold">{dt}</span>
-                            <span className="text-muted-foreground">
-                              {daily.completed_slots} slots ·{" "}
-                              {daily.actual_hours}h actual ·{" "}
-                              {daily.payable_hours}h payable
-                            </span>
+                            {showSlots && (
+                              <span className="text-muted-foreground">
+                                {daily.completed_slots} slots ·{" "}
+                                {daily.actual_hours}h actual ·{" "}
+                                {daily.payable_hours}h payable
+                              </span>
+                            )}
                             <span className="font-semibold text-orange-600 dark:text-orange-400">
                               Est.{" "}
                               {formatMoney(daily.estimated_earnings, currency)}
@@ -1658,10 +1858,10 @@ export function Employee360Drawer({
                 </div>
               )}
 
-              {/* TAB 5: SALARY & PAYMENTS */}
+              {/* TAB 5: SALARY & PAYMENTS (Cards on phone, Table on desktop) */}
               {tab === "slips" && canViewSalary && (
                 <div className="space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h3 className="text-sm font-semibold">
                       Salary Slips &amp; Payment History
                     </h3>
@@ -1670,7 +1870,7 @@ export function Employee360Drawer({
                         type="button"
                         size="sm"
                         onClick={() => onGenerateSlip(employee.id)}
-                        className="h-8 text-xs"
+                        className="min-h-[44px] md:min-h-[34px] text-xs"
                       >
                         <FileText className="mr-1 h-3.5 w-3.5" />
                         Generate Salary Slip
@@ -1684,92 +1884,181 @@ export function Employee360Drawer({
                       No salary slips generated for this employee yet.
                     </p>
                   ) : (
-                    <div className="rounded-xl border border-border bg-card overflow-x-auto">
-                      <table className="w-full text-left text-xs">
-                        <thead className="border-b border-border bg-muted/20 text-muted-foreground">
-                          <tr>
-                            <th className="py-2.5 px-3">Period</th>
-                            <th className="py-2.5 px-3">Slip #</th>
-                            <th className="py-2.5 px-3 text-right">Gross</th>
-                            <th className="py-2.5 px-3 text-right">Ded.</th>
-                            <th className="py-2.5 px-3 text-right">Net</th>
-                            <th className="py-2.5 px-3">Status</th>
-                            <th className="py-2.5 px-3">Payment</th>
-                            <th className="py-2.5 px-3 text-right">Actions</th>
-                          </tr>
-                        </thead>
-                        <tbody className="divide-y divide-border">
-                          {slipsState.items.map((slip) => (
-                            <tr key={slip.id} className="hover:bg-muted/20">
-                              <td className="py-2.5 px-3 font-medium">
-                                {slip.pay_month}/{slip.pay_year}
-                              </td>
-                              <td className="py-2.5 px-3">
+                    <>
+                      {/* Mobile Cards (< md) */}
+                      <div className="space-y-2.5 md:hidden">
+                        {slipsState.items.map((slip) => (
+                          <div
+                            key={slip.id}
+                            className="rounded-xl border border-border bg-card p-3.5 text-xs space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-sm">
+                                {slip.pay_month}/{slip.pay_year} ·{" "}
                                 {slip.slip_number}
-                              </td>
-                              <td className="py-2.5 px-3 text-right">
-                                {formatMoney(slip.gross_earnings, currency)}
-                              </td>
-                              <td className="py-2.5 px-3 text-right">
-                                {formatMoney(slip.total_deductions, currency)}
-                              </td>
-                              <td className="py-2.5 px-3 text-right font-semibold">
-                                {formatMoney(slip.net_pay, currency)}
-                              </td>
-                              <td className="py-2.5 px-3 capitalize">
+                              </span>
+                              <span className="rounded-full bg-muted px-2 py-0.5 capitalize">
                                 {slip.status}
-                              </td>
-                              <td className="py-2.5 px-3 text-muted-foreground">
-                                {slip.payment_method.replace("_", " ")}
-                                {slip.payment_date
-                                  ? ` · ${slip.payment_date}`
-                                  : ""}
-                                {slip.payment_reference
-                                  ? ` · ${slip.payment_reference}`
-                                  : ""}
-                              </td>
-                              <td className="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
-                                {onViewSlip && (
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-3 gap-2 text-muted-foreground">
+                              <span>
+                                Gross:{" "}
+                                <b className="text-foreground">
+                                  {formatMoney(slip.gross_earnings, currency)}
+                                </b>
+                              </span>
+                              <span>
+                                Ded:{" "}
+                                <b className="text-foreground">
+                                  {formatMoney(slip.total_deductions, currency)}
+                                </b>
+                              </span>
+                              <span>
+                                Net:{" "}
+                                <b className="text-foreground">
+                                  {formatMoney(slip.net_pay, currency)}
+                                </b>
+                              </span>
+                            </div>
+                            <p className="text-muted-foreground">
+                              {slip.payment_method.replace("_", " ")}
+                              {slip.payment_date
+                                ? ` · ${slip.payment_date}`
+                                : ""}
+                              {slip.payment_reference
+                                ? ` · ${slip.payment_reference}`
+                                : ""}
+                            </p>
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {onViewSlip && (
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  onClick={() => onViewSlip(slip)}
+                                  className="min-h-[44px] text-xs"
+                                >
+                                  View
+                                </Button>
+                              )}
+                              <a
+                                href={`/api/payroll/salary-slips/${slip.id}/pdf`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex min-h-[44px] items-center rounded-md border border-border px-3 text-xs hover:bg-muted"
+                              >
+                                <Download className="mr-1 h-3.5 w-3.5" />
+                                PDF
+                              </a>
+                              {data?.can_generate_slip &&
+                                slip.status === "issued" && (
                                   <Button
                                     type="button"
                                     size="sm"
-                                    variant="ghost"
-                                    onClick={() => onViewSlip(slip)}
-                                    className="h-7 px-2 text-xs"
+                                    variant="outline"
+                                    disabled={mutating}
+                                    onClick={() => void handleMarkSlipPaid(slip)}
+                                    className="min-h-[44px] text-xs"
                                   >
-                                    View
+                                    Mark Paid
                                   </Button>
                                 )}
-                                <a
-                                  href={`/api/payroll/salary-slips/${slip.id}/pdf`}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex items-center rounded-md border border-border px-2 py-1 text-xs hover:bg-muted"
-                                >
-                                  <Download className="mr-1 h-3 w-3" />
-                                  PDF
-                                </a>
-                                {data?.can_generate_slip &&
-                                  slip.status === "issued" && (
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {/* Desktop Table (>= md) */}
+                      <div className="hidden md:block rounded-xl border border-border bg-card overflow-hidden">
+                        <table className="w-full text-left text-xs">
+                          <thead className="border-b border-border bg-muted/20 text-muted-foreground">
+                            <tr>
+                              <th className="py-2.5 px-3">Period</th>
+                              <th className="py-2.5 px-3">Slip #</th>
+                              <th className="py-2.5 px-3 text-right">Gross</th>
+                              <th className="py-2.5 px-3 text-right">Ded.</th>
+                              <th className="py-2.5 px-3 text-right">Net</th>
+                              <th className="py-2.5 px-3">Status</th>
+                              <th className="py-2.5 px-3">Payment</th>
+                              <th className="py-2.5 px-3 text-right">
+                                Actions
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border">
+                            {slipsState.items.map((slip) => (
+                              <tr key={slip.id} className="hover:bg-muted/20">
+                                <td className="py-2.5 px-3 font-medium">
+                                  {slip.pay_month}/{slip.pay_year}
+                                </td>
+                                <td className="py-2.5 px-3">
+                                  {slip.slip_number}
+                                </td>
+                                <td className="py-2.5 px-3 text-right">
+                                  {formatMoney(slip.gross_earnings, currency)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right">
+                                  {formatMoney(slip.total_deductions, currency)}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-semibold">
+                                  {formatMoney(slip.net_pay, currency)}
+                                </td>
+                                <td className="py-2.5 px-3 capitalize">
+                                  {slip.status}
+                                </td>
+                                <td className="py-2.5 px-3 text-muted-foreground">
+                                  {slip.payment_method.replace("_", " ")}
+                                  {slip.payment_date
+                                    ? ` · ${slip.payment_date}`
+                                    : ""}
+                                  {slip.payment_reference
+                                    ? ` · ${slip.payment_reference}`
+                                    : ""}
+                                </td>
+                                <td className="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">
+                                  {onViewSlip && (
                                     <Button
                                       type="button"
                                       size="sm"
-                                      variant="outline"
-                                      disabled={mutating}
-                                      onClick={() =>
-                                        void handleMarkSlipPaid(slip)
-                                      }
-                                      className="h-7 px-2 text-xs"
+                                      variant="ghost"
+                                      onClick={() => onViewSlip(slip)}
+                                      className="h-8 px-2 text-xs"
                                     >
-                                      Mark Paid
+                                      View
                                     </Button>
                                   )}
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
+                                  <a
+                                    href={`/api/payroll/salary-slips/${slip.id}/pdf`}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="inline-flex h-8 items-center rounded-md border border-border px-2 text-xs hover:bg-muted"
+                                  >
+                                    <Download className="mr-1 h-3 w-3" />
+                                    PDF
+                                  </a>
+                                  {data?.can_generate_slip &&
+                                    slip.status === "issued" && (
+                                      <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        disabled={mutating}
+                                        onClick={() =>
+                                          void handleMarkSlipPaid(slip)
+                                        }
+                                        className="h-8 px-2 text-xs"
+                                      >
+                                        Mark Paid
+                                      </Button>
+                                    )}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </>
                   )}
                   {slipsState.hasMore && (
                     <Button
@@ -1778,7 +2067,7 @@ export function Employee360Drawer({
                       variant="outline"
                       disabled={slipsState.loading}
                       onClick={() => void handleLoadMoreSlips()}
-                      className="h-8 text-xs"
+                      className="min-h-[44px] md:min-h-[34px] text-xs"
                     >
                       {slipsState.loading ? "Loading…" : "Load more"}
                     </Button>
@@ -1793,14 +2082,14 @@ export function Employee360Drawer({
                     <h3 className="text-sm font-semibold">
                       Canonical Employee Profile
                     </h3>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
                         type="button"
                         size="sm"
                         variant="outline"
                         disabled={profileState.loading}
                         onClick={() => void handleToggleProfileReveal()}
-                        className="h-8 text-xs"
+                        className="min-h-[44px] md:min-h-[34px] text-xs"
                       >
                         {profileState.revealed ? (
                           <>
@@ -1819,7 +2108,7 @@ export function Employee360Drawer({
                           type="button"
                           size="sm"
                           onClick={() => onEditEmployee(employee.id)}
-                          className="h-8 text-xs"
+                          className="min-h-[44px] md:min-h-[34px] text-xs"
                         >
                           <Pencil className="mr-1 h-3.5 w-3.5" />
                           Edit in Employee Form
@@ -1830,7 +2119,7 @@ export function Employee360Drawer({
                   {!activeProfile ? (
                     <div className="h-32 animate-pulse rounded-xl bg-muted/50" />
                   ) : (
-                    <div className="grid gap-4 sm:grid-cols-2 text-xs">
+                    <div className="grid gap-3 sm:grid-cols-2 text-xs">
                       <div className="rounded-xl border border-border bg-card p-4 space-y-1.5">
                         <h4 className="font-semibold text-sm mb-2">
                           Personal &amp; Communication

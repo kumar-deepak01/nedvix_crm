@@ -128,3 +128,6 @@ grant execute on function public.workforce_save_work_report(uuid, uuid, text, da
 to service_role;
 
 commit;
+
+
+

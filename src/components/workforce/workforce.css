@@ -181,3 +181,183 @@
     max-width: 145px;
   }
 }
+
+/* Employee Portal — Mobile-first 4-section responsive UI */
+.emp-shell {
+  min-height: 100dvh;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 12px 14px calc(86px + env(safe-area-inset-bottom, 0px));
+  overflow-x: hidden;
+}
+.emp-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--edge);
+}
+.emp-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.emp-brand h2 {
+  font-size: 16px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.emp-tabs-desktop {
+  display: none;
+  gap: 8px;
+  margin: 14px 0;
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 10px;
+}
+.emp-tabs-desktop button,
+.emp-bottom-nav button {
+  min-height: 44px;
+  min-width: 44px;
+  transition: transform 160ms ease, opacity 160ms ease, border-color 160ms ease;
+}
+.emp-bottom-nav {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  background: var(--card, #ffffff);
+  border-top: 1px solid var(--edge);
+}
+.emp-bottom-nav button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  padding: 6px 4px;
+  border-radius: 10px;
+  border-color: transparent;
+}
+.emp-bottom-nav button.wmain {
+  background: #ffad20;
+  color: #251801;
+}
+.emp-hero-btn {
+  width: 100%;
+  min-height: 50px !important;
+  font-size: 16px !important;
+  border-radius: 12px !important;
+  transition: transform 150ms ease, opacity 150ms ease;
+}
+.emp-hero-btn:active:not(:disabled),
+.wf button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.emp-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 12px;
+}
+.emp-grid-cards {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+  margin: 12px 0;
+}
+.emp-stat {
+  border: 1px solid var(--edge);
+  border-radius: 12px;
+  padding: 12px 14px;
+  background: var(--background);
+}
+.emp-stat strong {
+  display: block;
+  font-size: 20px;
+  font-weight: 700;
+  margin-top: 2px;
+}
+.emp-lock-banner {
+  border: 1px solid #f59e0b;
+  background: #fffbeb;
+  color: #78350f;
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+.emp-info-banner {
+  border: 1px solid var(--edge);
+  background: var(--muted, #f5f6f8);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin: 10px 0;
+  font-size: 14px;
+}
+.emp-skel {
+  height: 96px;
+  border-radius: 14px;
+  background: var(--muted, #eef1f5);
+  margin: 12px 0;
+}
+.wf :is(button, a, input, select, textarea):focus-visible {
+  outline: 2px solid #c26100;
+  outline-offset: 2px;
+}
+.wf input,
+.wf select,
+.wf textarea {
+  font-size: 16px;
+  min-height: 44px;
+}
+.wf button {
+  min-height: 44px;
+}
+.emp-cal-before {
+  visibility: hidden;
+}
+.emp-cal-btn {
+  width: 100%;
+  min-height: 44px !important;
+  padding: 6px 2px !important;
+  border-radius: 9px;
+}
+@media (min-width: 768px) {
+  .emp-shell {
+    padding: 20px 24px 40px;
+  }
+  .emp-tabs-desktop {
+    display: flex;
+  }
+  .emp-bottom-nav {
+    display: none;
+  }
+  .emp-grid-2 {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .emp-grid-cards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+@media (min-width: 1024px) {
+  .emp-grid-cards {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .emp-tabs-desktop button,
+  .emp-bottom-nav button,
+  .emp-hero-btn,
+  .wf button {
+    transition: none !important;
+    transform: none !important;
+  }
+}
