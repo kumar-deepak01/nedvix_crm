@@ -305,7 +305,7 @@
 .emp-shell-sections .emp-history-toggle {
   display: grid;
   width: 100%;
-  grid-template-columns: minmax(78px, 0.6fr) minmax(0, 1.4fr) auto 22px;
+  grid-template-columns: minmax(76px, 0.55fr) minmax(0, 1.8fr) 22px;
   align-items: center;
   gap: 10px;
   padding: 12px 0;
@@ -319,13 +319,55 @@
   gap: 2px;
 }
 .emp-shell-sections .emp-history-date small,
-.emp-shell-sections .emp-history-summary,
-.emp-shell-sections .emp-history-report-state {
+.emp-shell-sections .emp-history-summary {
   color: var(--emp-muted);
   font-size: 11px;
 }
-.emp-shell-sections .emp-history-report-state {
+.emp-shell-sections .emp-history-summary {
+  display: grid;
+  gap: 5px;
+  font-variant-numeric: tabular-nums;
+}
+.emp-shell-sections .emp-history-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.emp-shell-sections .emp-history-earning {
+  color: var(--emp-text);
+  font-size: 12px;
+  font-weight: 700;
+}
+.emp-shell-sections .emp-pay-badge,
+.emp-shell-sections .emp-report-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.emp-shell-sections .emp-pay-badge.paid,
+.emp-shell-sections .emp-report-badge.saved {
+  background: #ecfdf3;
   color: #067647;
+}
+.emp-shell-sections .emp-pay-badge.unpaid,
+.emp-shell-sections .emp-report-badge.pending {
+  background: #fff1e8;
+  color: var(--emp-button);
+}
+.emp-shell-sections .emp-pay-badge.estimated,
+.emp-shell-sections .emp-report-badge.partial {
+  background: #fffaeb;
+  color: #b54708;
+}
+.emp-shell-sections .emp-pay-badge.none,
+.emp-shell-sections .emp-report-badge.none {
+  background: #f2f4f7;
+  color: var(--emp-muted);
 }
 .emp-shell-sections .emp-history-chevron {
   color: var(--emp-button);

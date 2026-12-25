@@ -10,7 +10,9 @@ import type {
 } from "@/lib/workforce/month";
 import {
   calculateSlotHourlyEarnings,
+  computeDatePaymentStatus,
   computeDailyEarningsSummary,
+  computeDayReportStatus,
   computeMonthlyEarningsBreakdown,
   enumerateDatesDesc,
   isDateLockedBySlip,
@@ -18,6 +20,8 @@ import {
   monthSummary,
   period,
   resolveDateRangePreset,
+  resolveEffectiveDayStatus,
+  sessionActualSeconds,
   sessionPayableSeconds,
   sumCompletedPayableHours,
   sumCompletedPayableSeconds,
@@ -72,49 +76,69 @@ function WorkingTimer({
   const slotMinutes = scheduledSeconds
     ? Math.round(scheduledSeconds / 60)
     : null;
+  const graceMinutes =
+    schedMs !== null && autoMs !== null && autoMs > schedMs
+      ? Math.round((autoMs - schedMs) / 60000)
+      : 0;
   return (
-    <div className="emp-timer" aria-live="off">
-      <svg
-        className="emp-timer-ring"
-        viewBox="0 0 128 128"
-        role="img"
-        aria-label="Active slot elapsed time"
-      >
-        <circle className="emp-timer-track" cx="64" cy="64" r="54" />
-        <circle
-          className="emp-timer-progress"
-          cx="64"
-          cy="64"
-          r="54"
-          strokeDasharray={circumference}
-          strokeDashoffset={circumference * (1 - progress)}
-        />
-      </svg>
-      <div className="emp-timer-readout">
-        <b>{formatDurationSeconds(elapsed)}</b>
-        <small>{slotMinutes ? "of " + slotMinutes + " min" : "elapsed"}</small>
+    <div className="emp-timer-wrap" aria-live="off">
+      <div className="emp-timer">
+        <svg
+          className="emp-timer-ring"
+          viewBox="0 0 128 128"
+          role="img"
+          aria-label="Active slot elapsed time"
+        >
+          <circle className="emp-timer-track" cx="64" cy="64" r="54" />
+          <circle
+            className="emp-timer-progress"
+            cx="64"
+            cy="64"
+            r="54"
+            strokeDasharray={circumference}
+            strokeDashoffset={circumference * (1 - progress)}
+          />
+        </svg>
+        <div className="emp-timer-readout">
+          <b>{formatDurationSeconds(elapsed)}</b>
+          <small>
+            {slotMinutes ? `of ${slotMinutes} minutes` : "elapsed"}
+          </small>
+        </div>
       </div>
       <div className="emp-timer-detail">
         {schedMs !== null && nowMs < schedMs && (
-          <>
-            Remaining {formatDurationSeconds((schedMs - nowMs) / 1000)} - ends{" "}
-            {clock(scheduledEndAt, timezone)}
-          </>
+          <div>
+            Remaining{" "}
+            <b className="emp-tabular">
+              {formatDurationSeconds((schedMs - nowMs) / 1000)}
+            </b>{" "}
+            · ends {clock(scheduledEndAt, timezone)}
+          </div>
         )}
         {inGrace && autoMs !== null && (
-          <>
+          <div>
             <b>Your working slot is complete. Please check out.</b>
             <br />
-            Unpaid grace left {formatDurationSeconds((autoMs - nowMs) / 1000)} -
-            auto-checkout at {clock(autoCheckoutAt, timezone)}
-          </>
+            Unpaid grace left{" "}
+            <b className="emp-tabular">
+              {formatDurationSeconds((autoMs - nowMs) / 1000)}
+            </b>{" "}
+            · auto-checkout at {clock(autoCheckoutAt, timezone)}
+          </div>
         )}
         {expired && (
-          <>
+          <div>
             <b>Slot expired locally at {clock(autoCheckoutAt, timezone)}</b>
             <br />
             Finalizes on next sync or action.
-          </>
+          </div>
+        )}
+        {graceMinutes > 0 && autoCheckoutAt && (
+          <div className="emp-timer-grace">
+            +{graceMinutes} min unpaid grace period (auto-checkout at{" "}
+            {clock(autoCheckoutAt, timezone)})
+          </div>
         )}
       </div>
     </div>
@@ -156,6 +180,8 @@ type Mine = {
 };
 type EmployeeDashboardTab = "today" | "attendance" | "salary" | "profile";
 function plainStatusLabel(status: string): string {
+  if (status === "active") return "Active / Checked In";
+  if (status === "incomplete") return "Incomplete";
   if (status in labels) return labels[status as keyof typeof labels];
   if (status === "missing") return "Not marked";
   if (status === "before") return "Before joining";
@@ -535,6 +561,18 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
               }
             : prev,
         );
+        setRangeCache((prev) => {
+          const next: typeof prev = {};
+          for (const [k, entry] of Object.entries(prev)) {
+            next[k] = {
+              ...entry,
+              sessions: entry.sessions.map((s) =>
+                s.id === updated.id ? { ...s, ...updated } : s,
+              ),
+            };
+          }
+          return next;
+        });
       }
       setEditingSlotId(null);
       setNotice("Slot work report saved");
@@ -955,14 +993,27 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                           )}
                         </h1>
                       </div>
-                      <span
-                        className={
-                          "emp-status-pill " + (today ? today.mark : "pending")
-                        }
-                      >
-                        <i aria-hidden="true" />
-                        {today ? plainStatusLabel(today.mark) : "Not marked"}
-                      </span>
+                      {(() => {
+                        const effectiveTodayStatus = activeSession
+                          ? "active"
+                          : resolveEffectiveDayStatus({
+                              date: me.date,
+                              day: today,
+                              daySessions: todaySessions,
+                              weekOff: me.weekly_off ?? 0,
+                              joiningDate: joinDate,
+                            });
+                        return (
+                          <span
+                            className={
+                              "emp-status-pill " + effectiveTodayStatus
+                            }
+                          >
+                            <i aria-hidden="true" />
+                            {plainStatusLabel(effectiveTodayStatus)}
+                          </span>
+                        );
+                      })()}
                     </div>
 
                     {!me.self && (
@@ -1549,21 +1600,25 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                         const mark =
                           status === "present"
                             ? "P"
-                            : status === "absent"
-                              ? "A"
-                              : status === "half"
-                                ? "H"
-                                : status === "leave"
-                                  ? "L"
-                                  : status === "unpaid"
-                                    ? "A"
-                                    : status === "off"
-                                      ? "W"
-                                      : status === "before"
-                                        ? "-"
-                                        : status === "future"
-                                          ? ""
-                                          : "?";
+                            : status === "active"
+                              ? "•"
+                              : status === "incomplete"
+                                ? "!"
+                                : status === "absent"
+                                  ? "A"
+                                  : status === "half"
+                                    ? "H"
+                                    : status === "leave"
+                                      ? "L"
+                                      : status === "unpaid"
+                                        ? "A"
+                                        : status === "off"
+                                          ? "W"
+                                          : status === "before"
+                                            ? "-"
+                                            : status === "future"
+                                              ? ""
+                                              : "?";
                         const style =
                           index === 0
                             ? {
@@ -1646,6 +1701,42 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                         {selectedDaily.map(
                           ({ date, sessions, report, summary }) => {
                             const open = expandedDate === date;
+                            const reportStatus = computeDayReportStatus({
+                              sessions,
+                              dailyReport: report,
+                              dayStatus: summary.status,
+                            });
+                            const slipPool = [
+                              ...(me?.history ?? []),
+                              ...slipsPage.items,
+                            ];
+                            const payInfo = computeDatePaymentStatus({
+                              date,
+                              estimatedEarnings: summary.estimated_earnings,
+                              slips: slipPool,
+                            });
+                            const displayEarnings =
+                              payInfo.is_finalized &&
+                              payInfo.is_single_day_slip &&
+                              payInfo.recorded_slip_net_pay !== null
+                                ? payInfo.recorded_slip_net_pay
+                                : summary.estimated_earnings;
+                            const reportClass =
+                              reportStatus === "Report Saved"
+                                ? "saved"
+                                : reportStatus === "Partially Saved"
+                                  ? "partial"
+                                  : reportStatus === "Pending Report"
+                                    ? "pending"
+                                    : "none";
+                            const payClass =
+                              payInfo.payment_status === "Paid"
+                                ? "paid"
+                                : payInfo.payment_status === "Unpaid"
+                                  ? "unpaid"
+                                  : payInfo.payment_status === "Estimated"
+                                    ? "estimated"
+                                    : "none";
                             return (
                               <article className="emp-history-day" key={date}>
                                 <button
@@ -1670,15 +1761,40 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                                     </small>
                                   </span>
                                   <span className="emp-history-summary">
-                                    {summary.completed_slots}{" "}
-                                    {summary.completed_slots === 1
-                                      ? "slot"
-                                      : "slots"}{" "}
-                                    · Actual {summary.actual_hours}h · Payable{" "}
-                                    {summary.payable_hours}h
-                                  </span>
-                                  <span className="emp-history-report-state">
-                                    {report ? "Report saved" : "No report"}
+                                    <span>
+                                      {summary.completed_slots}{" "}
+                                      {summary.completed_slots === 1
+                                        ? "slot"
+                                        : "slots"}{" "}
+                                      · Actual{" "}
+                                      {formatDurationSeconds(
+                                        summary.actual_seconds,
+                                      )}{" "}
+                                      · Payable{" "}
+                                      {formatDurationSeconds(
+                                        summary.payable_seconds,
+                                      )}
+                                    </span>
+                                    <span className="emp-history-badges">
+                                      <strong className="emp-history-earning">
+                                        {formatMoney(displayEarnings, "INR")}
+                                      </strong>
+                                      <span
+                                        className={"emp-pay-badge " + payClass}
+                                      >
+                                        {payInfo.payment_status}
+                                        {payInfo.slip_number
+                                          ? ` (${payInfo.slip_number})`
+                                          : ""}
+                                      </span>
+                                      <span
+                                        className={
+                                          "emp-report-badge " + reportClass
+                                        }
+                                      >
+                                        {reportStatus}
+                                      </span>
+                                    </span>
                                   </span>
                                   <span
                                     className="emp-history-chevron"
@@ -1695,54 +1811,86 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                                         {sessions.length === 0 ? (
                                           <p>No recorded slots.</p>
                                         ) : (
-                                          sessions.map((session) => (
-                                            <div
-                                              className="emp-history-slot"
-                                              key={session.id}
-                                            >
-                                              <span className="emp-slot-number">
-                                                {session.session_number}
-                                              </span>
-                                              <div>
-                                                <b>
-                                                  {session.work_topic ||
-                                                    "Attendance slot"}
-                                                </b>
-                                                <small>
-                                                  {clock(
-                                                    session.clock_in,
-                                                    me.timezone,
-                                                  )}{" "}
-                                                  -{" "}
-                                                  {session.clock_out
-                                                    ? clock(
-                                                        session.clock_out,
-                                                        me.timezone,
-                                                      )
-                                                    : "Active"}
-                                                  {session.checkout_method
-                                                    ? " · " +
-                                                      session.checkout_method +
-                                                      " checkout"
-                                                    : ""}
-                                                </small>
-                                                {session.work_report && (
-                                                  <small className="emp-history-slot-report">
-                                                    Work report:{" "}
-                                                    {session.work_report}
+                                          sessions.map((session) => {
+                                            const sAct =
+                                              sessionActualSeconds(session);
+                                            const sPay =
+                                              sessionPayableSeconds(session);
+                                            const sUnpaid = Math.max(
+                                              0,
+                                              sAct - sPay,
+                                            );
+                                            const slotEarning =
+                                              isHourly && sPay > 0
+                                                ? calculateSlotHourlyEarnings(
+                                                    sPay,
+                                                    hourlyRate,
+                                                  )
+                                                : null;
+                                            return (
+                                              <div
+                                                className="emp-history-slot"
+                                                key={session.id}
+                                              >
+                                                <span className="emp-slot-number">
+                                                  {session.session_number}
+                                                </span>
+                                                <div>
+                                                  <b>
+                                                    {session.work_topic ||
+                                                      "Attendance slot"}
+                                                  </b>
+                                                  <small>
+                                                    {clock(
+                                                      session.clock_in,
+                                                      me.timezone,
+                                                    )}{" "}
+                                                    -{" "}
+                                                    {session.clock_out
+                                                      ? clock(
+                                                          session.clock_out,
+                                                          me.timezone,
+                                                        )
+                                                      : "Active"}
+                                                    {session.checkout_method
+                                                      ? " · " +
+                                                        session.checkout_method +
+                                                        " checkout"
+                                                      : ""}
                                                   </small>
-                                                )}
+                                                  <small>
+                                                    Actual{" "}
+                                                    {formatDurationSeconds(
+                                                      sAct,
+                                                    )}{" "}
+                                                    · Payable{" "}
+                                                    {formatDurationSeconds(
+                                                      sPay,
+                                                    )}
+                                                    {sUnpaid > 0
+                                                      ? ` · Unpaid ${formatDurationSeconds(sUnpaid)}`
+                                                      : ""}
+                                                  </small>
+                                                  {session.work_report && (
+                                                    <small className="emp-history-slot-report">
+                                                      Work report:{" "}
+                                                      {session.work_report}
+                                                    </small>
+                                                  )}
+                                                </div>
+                                                <strong>
+                                                  {slotEarning !== null
+                                                    ? formatMoney(
+                                                        slotEarning,
+                                                        "INR",
+                                                      )
+                                                    : formatDurationSeconds(
+                                                        sPay,
+                                                      )}
+                                                </strong>
                                               </div>
-                                              <strong>
-                                                {Math.round(
-                                                  sessionPayableSeconds(
-                                                    session,
-                                                  ) / 60,
-                                                )}
-                                                m payable
-                                              </strong>
-                                            </div>
-                                          ))
+                                            );
+                                          })
                                         )}
                                       </div>
                                     )}

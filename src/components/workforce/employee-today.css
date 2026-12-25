@@ -102,7 +102,7 @@
   font-size: 16px;
   font-weight: 720;
   letter-spacing: -0.025em;
-  white-space: nowrap;
+  min-width: 0;
 }
 .emp-eyebrow {
   margin: 0;
@@ -134,26 +134,44 @@
   border-radius: 50%;
   background: currentColor;
 }
+.emp-status-pill.active,
+.emp-status-pill.present {
+  background: #ecfdf3;
+  color: #067647;
+}
 .emp-status-pill.pending,
 .emp-status-pill.absent,
 .emp-status-pill.unpaid {
   background: #fff1e8;
   color: var(--emp-button);
 }
+.emp-status-pill.incomplete,
+.emp-status-pill.half {
+  background: #fff7e6;
+  color: #b54708;
+}
 .emp-status-pill.leave { background: #f2efff; color: #6941c6; }
 .emp-status-pill.off { background: #eef2f6; color: #475467; }
-.emp-status-pill.half { background: #fff7e6; color: #b54708; }
 .emp-active-slot {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding-top: 22px;
+  max-width: 100%;
+  padding-top: 18px;
+}
+.emp-timer-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  max-width: 100%;
 }
 .emp-timer {
   position: relative;
   display: grid;
-  width: min(184px, 58vw);
+  width: min(196px, 58vw);
   aspect-ratio: 1;
+  flex-shrink: 0;
   place-items: center;
   color: var(--emp-text);
 }
@@ -176,24 +194,37 @@
   transition: stroke-dashoffset 220ms linear;
 }
 .emp-timer-readout {
+  position: relative;
+  z-index: 1;
   display: grid;
   justify-items: center;
-  gap: 2px;
+  gap: 3px;
+  padding: 0 14px;
+  text-align: center;
 }
 .emp-timer-readout b {
-  font-size: clamp(23px, 2.2vw, 30px);
+  font-size: clamp(22px, 2.1vw, 28px);
   font-variant-numeric: tabular-nums;
-  letter-spacing: -0.045em;
+  letter-spacing: -0.04em;
   line-height: 1.15;
 }
 .emp-timer-readout small,
 .emp-timer-detail { color: var(--emp-muted); }
-.emp-timer-readout small { font-size: 12px; }
+.emp-timer-readout small { font-size: 11px; font-weight: 550; }
 .emp-timer-detail {
-  min-height: 18px;
-  margin-top: 8px;
-  font-size: 11px;
+  display: grid;
+  gap: 4px;
+  width: 100%;
+  margin-top: 12px;
+  font-size: 12px;
   text-align: center;
+  line-height: 1.45;
+}
+.emp-tabular { font-variant-numeric: tabular-nums; }
+.emp-timer-grace {
+  color: #b54708;
+  font-size: 11px;
+  font-weight: 550;
 }
 .emp-active-slot-copy {
   display: grid;

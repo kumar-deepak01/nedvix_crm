@@ -2198,4 +2198,171 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
     expect(wfSrc).toContain("Employee logins");
     expect(wfSrc).not.toMatch(/Â·|â€”|â†—|â€™|â€¦|â€“/);
   });
+
+  it("auto-marks completed slots as Present, prevents payable > actual, computes exact ₹22.67 (2m16s), and reports slot report & payment statuses", async () => {
+    const {
+      calculateSlotHourlyEarnings,
+      computeDailyEarningsSummary,
+      computeDatePaymentStatus,
+      computeDayReportStatus,
+      resolveEffectiveDayStatus,
+      sessionPayableSeconds,
+    } = await import("./month");
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+
+    // 1. Automatic status resolution
+    expect(
+      resolveEffectiveDayStatus({
+        date: "2026-12-26",
+        day: undefined,
+        daySessions: [],
+        weekOff: 0,
+      }),
+    ).toBe("missing");
+
+    expect(
+      resolveEffectiveDayStatus({
+        date: "2026-12-26",
+        day: { mark: "pending" },
+        daySessions: [{ status: "active", clock_out: null }],
+        weekOff: 0,
+      }),
+    ).toBe("active");
+
+    expect(
+      resolveEffectiveDayStatus({
+        date: "2026-12-26",
+        day: { mark: "pending" },
+        daySessions: [{ status: "completed", clock_out: "2026-12-26T04:22:16Z" }],
+        weekOff: 0,
+      }),
+    ).toBe("present");
+
+    // HR override preserved
+    expect(
+      resolveEffectiveDayStatus({
+        date: "2026-12-26",
+        day: { mark: "half" },
+        daySessions: [{ status: "completed", clock_out: "2026-12-26T04:22:16Z" }],
+        weekOff: 0,
+      }),
+    ).toBe("half");
+
+    // 2. Exact actual vs payable seconds: 2m 16s = 136s (never 144s from rounded 0.04h!), ₹600/hr -> ₹22.67
+    const slot2m16 = {
+      id: "s-2m16",
+      work_date: "2026-12-26",
+      employee_id: "e1",
+      session_number: 1,
+      clock_in: "2026-12-26T04:20:00Z",
+      clock_out: "2026-12-26T04:22:16Z",
+      duration_seconds: 136,
+      payable_seconds: 136,
+      source: "self" as const,
+      status: "completed" as const,
+      work_report: "Covered topic 1",
+    };
+    expect(sessionPayableSeconds(slot2m16)).toBe(136);
+    expect(calculateSlotHourlyEarnings(136, 600)).toBe(22.67);
+
+    // Even for daily employee, computeDailyEarningsSummary uses exact 136s, NOT rounded 0.04h * 3600 = 144s
+    const dailyRec = computeDailyEarningsSummary({
+      date: "2026-12-26",
+      day: {
+        work_date: "2026-12-26",
+        employee_id: "e1",
+        mark: "pending",
+        revision: 2,
+        hours: 0.04,
+        actual_hours: 0.04,
+        payable_hours: 0.04,
+        sessions: null,
+      },
+      daySessions: [slot2m16],
+      emp: {
+        id: "e1",
+        employee_code: "MJM102",
+        full_name: "Deepak",
+        designation: "Tech",
+        joining_date: null,
+        basic_salary: 900,
+        salary_type: "daily",
+        salary_rate: 900,
+      },
+      weekOff: 0,
+      policy: "calendar_days",
+      monthWorkingDays: 27,
+      monthLength: 31,
+    });
+    expect(dailyRec.status).toBe("present");
+    expect(dailyRec.actual_seconds).toBe(136);
+    expect(dailyRec.payable_seconds).toBe(136);
+    expect(dailyRec.payable_seconds).toBeLessThanOrEqual(dailyRec.actual_seconds);
+
+    // 3. Work report status (slot reports vs partial vs pending vs none)
+    expect(
+      computeDayReportStatus({
+        sessions: [slot2m16],
+        dailyReport: null,
+        dayStatus: "present",
+      }),
+    ).toBe("Report Saved");
+    expect(
+      computeDayReportStatus({
+        sessions: [slot2m16, { status: "completed", work_report: null }],
+        dailyReport: null,
+        dayStatus: "present",
+      }),
+    ).toBe("Partially Saved");
+    expect(
+      computeDayReportStatus({
+        sessions: [{ ...slot2m16, work_report: null }],
+        dailyReport: null,
+        dayStatus: "present",
+      }),
+    ).toBe("Pending Report");
+
+    // 4. Date payment status
+    expect(
+      computeDatePaymentStatus({
+        date: "2026-12-26",
+        estimatedEarnings: 22.67,
+        slips: [],
+      }).payment_status,
+    ).toBe("Estimated");
+    expect(
+      computeDatePaymentStatus({
+        date: "2026-12-24",
+        estimatedEarnings: 900,
+        slips: [
+          {
+            slip_number: "SAL-1002",
+            pay_month: 12,
+            pay_year: 2026,
+            period_start: "2026-12-24",
+            period_end: "2026-12-24",
+            status: "paid",
+            net_pay: 900,
+          },
+        ],
+      }),
+    ).toMatchObject({
+      payment_status: "Paid",
+      slip_number: "SAL-1002",
+      is_single_day_slip: true,
+      recorded_slip_net_pay: 900,
+    });
+
+    // 5. Migration 098 exists and preserves 097 untouched
+    const mig098 = readFileSync(
+      resolve(
+        process.cwd(),
+        "supabase/migrations/098_workforce_auto_present_and_reconciliation.sql",
+      ),
+      "utf8",
+    );
+    expect(mig098).toContain("workforce_reconcile_day");
+    expect(mig098).toContain("v_auto_mark := 'present'");
+  });
 });

@@ -120,6 +120,8 @@ const PRESETS: ReadonlyArray<readonly [DateRangePreset, string]> = [
 ];
 
 function plainStatusLabel(status: string): string {
+  if (status === "active") return "Active / Checked In";
+  if (status === "incomplete") return "Incomplete";
   if (status in labels) return labels[status as keyof typeof labels];
   if (status === "missing") return "Not marked";
   if (status === "before") return "Before joining";

@@ -21,6 +21,7 @@ import {
   calculateSlotHourlyEarnings,
   enumerateDatesDesc,
   labels,
+  resolveEffectiveDayStatus,
   sumCompletedPayableHours,
   sumCompletedPayableSeconds,
   sumCompletedSessionHours,
@@ -950,12 +951,27 @@ export function RegisterBoard({
                     const dRep = histData.work_reports.find((r) => r.work_date === dt);
                     const hrs = sumCompletedSessionHours(dSess);
                     const payHrs = sumCompletedPayableHours(dSess);
+                    const effStatus = resolveEffectiveDayStatus({
+                      date: dt,
+                      day: dayRow,
+                      daySessions: dSess,
+                      weekOff: histData.weekly_off ?? 0,
+                      joiningDate: histData.employee.joining_date,
+                    });
+                    const effLabel =
+                      effStatus === "active"
+                        ? "Active"
+                        : effStatus === "incomplete"
+                          ? "Incomplete"
+                          : effStatus in labels
+                            ? labels[effStatus as keyof typeof labels]
+                            : "Unmarked";
                     return (
                       <div key={dt} className="wrow person">
                         <div>
                           <b>{dt}</b> ·{" "}
-                          <span className={"wt " + (dayRow?.mark || "missing")}>
-                            {dayRow ? labels[dayRow.mark] : "Unmarked"}
+                          <span className={"wt " + effStatus}>
+                            {effLabel}
                           </span>{" "}
                           · <small>{hrs}h actual / {payHrs}h payable</small>
                           {dSess.length > 0 && (

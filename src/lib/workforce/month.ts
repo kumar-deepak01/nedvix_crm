@@ -76,10 +76,34 @@ export function sessionPayableSeconds(
   s: Pick<WorkingSession, "clock_in" | "clock_out" | "duration_seconds" | "payable_seconds" | "status">,
 ): number {
   if (s.status !== "completed" || !s.clock_out) return 0;
+  const actual = sessionActualSeconds(s);
   if (typeof s.payable_seconds === "number" && Number.isFinite(s.payable_seconds)) {
-    return Math.max(0, s.payable_seconds);
+    return Math.min(actual, Math.max(0, s.payable_seconds));
   }
-  return sessionActualSeconds(s);
+  return actual;
+}
+
+export function resolveEffectiveDayStatus(params: {
+  date: string;
+  day: Pick<Day, "mark"> | undefined;
+  daySessions: Pick<WorkingSession, "status" | "clock_out">[];
+  weekOff: number;
+  joiningDate?: string | null;
+}): string {
+  const { date, day, daySessions, weekOff, joiningDate } = params;
+  if (joiningDate && date < joiningDate) return "before";
+  if (day?.mark && day.mark !== "pending") return day.mark;
+  if (daySessions.some((s) => s.status === "completed" && Boolean(s.clock_out))) {
+    return "present";
+  }
+  if (daySessions.some((s) => s.status === "active" && !s.clock_out)) {
+    return "active";
+  }
+  if (daySessions.some((s) => s.status === "incomplete")) {
+    return "incomplete";
+  }
+  if (day?.mark === "pending") return "pending";
+  return new Date(date + "T00:00:00Z").getUTCDay() === weekOff ? "off" : "missing";
 }
 export function sumCompletedSessionHours(
   sessions: Pick<WorkingSession, "clock_in" | "clock_out" | "duration_seconds" | "status">[],
@@ -138,9 +162,14 @@ export function monthSummary(
 ) {
   const { year, m, length } = period(month);
   const map = new Map(days.map((d) => [d.work_date, d]));
+  const allSessionsByDate = new Map<string, WorkingSession[]>();
   const sessionsByDate = new Map<string, WorkingSession[]>();
   if (slotSessions) {
     for (const s of slotSessions) {
+      if (s.status === "cancelled") continue;
+      const allList = allSessionsByDate.get(s.work_date);
+      if (allList) allList.push(s);
+      else allSessionsByDate.set(s.work_date, [s]);
       if (s.status !== "completed" || !s.clock_out) continue;
       const list = sessionsByDate.get(s.work_date);
       if (list) list.push(s);
@@ -159,33 +188,40 @@ export function monthSummary(
   const calendar = Array.from({ length }, (_, i) => {
     const date = month + "-" + String(i + 1).padStart(2, "0"),
       row = map.get(date);
-    if (emp.joining_date && date < emp.joining_date) return "before";
-    const mark =
-      row?.mark ?? (new Date(date).getUTCDay() === weekOff ? "off" : "missing");
-    if (mark === "off") return mark;
+    const mark = resolveEffectiveDayStatus({
+      date,
+      day: row,
+      daySessions: allSessionsByDate.get(date) ?? [],
+      weekOff,
+      joiningDate: emp.joining_date,
+    });
+    if (mark === "before" || mark === "off") return mark;
     working++;
-    if (mark === "pending" || mark === "missing") missing++;
+    if (
+      mark === "pending" ||
+      mark === "missing" ||
+      mark === "active" ||
+      mark === "incomplete"
+    )
+      missing++;
     else if (mark === "absent" || mark === "unpaid") absent++;
     else if (mark === "leave") paidLeave++;
     else {
       if (mark === "half") half++;
       else present++;
+      const daySlots = sessionsByDate.get(date);
       if (
-        (emp.salary_type === "hourly" && row?.hours == null) ||
+        (emp.salary_type === "hourly" &&
+          row?.hours == null &&
+          (!daySlots || daySlots.length === 0)) ||
         (emp.salary_type === "per_session" && row?.sessions == null)
       )
         unitsMissing = true;
-      const daySlots = sessionsByDate.get(date);
       const hrOverrodeHours =
         row?.payable_hours != null &&
         row?.hours != null &&
         Number(row.hours) !== Number(row.payable_hours);
-      if (
-        emp.salary_type === "hourly" &&
-        daySlots &&
-        daySlots.length > 0 &&
-        !hrOverrodeHours
-      ) {
+      if (daySlots && daySlots.length > 0 && !hrOverrodeHours) {
         payableSeconds += sumCompletedPayableSeconds(daySlots);
       } else {
         payableSeconds += Number(row?.hours || 0) * 3600;
@@ -296,10 +332,13 @@ export function computeDailyEarningsSummary(params: {
   monthLength: number;
 }): DailyEarningsSummary {
   const { date, day, daySessions, emp, weekOff, policy, monthWorkingDays, monthLength } = params;
-  const isBeforeJoining = Boolean(emp.joining_date && date < emp.joining_date);
-  const status = isBeforeJoining
-    ? "before"
-    : day?.mark ?? (new Date(date + "T00:00:00Z").getUTCDay() === weekOff ? "off" : "missing");
+  const status = resolveEffectiveDayStatus({
+    date,
+    day,
+    daySessions,
+    weekOff,
+    joiningDate: emp.joining_date,
+  });
 
   const completed = daySessions.filter((s) => s.status === "completed" && s.clock_out);
   let actualSeconds = 0;
@@ -311,14 +350,17 @@ export function computeDailyEarningsSummary(params: {
     Number(day.hours) !== Number(day.payable_hours);
 
   let payableSeconds = 0;
-  if (status === "absent" || status === "unpaid" || status === "before" || status === "off") {
+  if (
+    status === "absent" ||
+    status === "unpaid" ||
+    status === "before" ||
+    status === "off"
+  ) {
     payableSeconds = 0;
-  } else if (emp.salary_type === "hourly" && completed.length > 0 && !hrOverrodeHours) {
-    payableSeconds = sumCompletedPayableSeconds(completed);
+  } else if (completed.length > 0 && !hrOverrodeHours) {
+    payableSeconds = Math.min(actualSeconds, sumCompletedPayableSeconds(completed));
   } else if (day?.hours != null) {
     payableSeconds = Math.max(0, Number(day.hours) * 3600);
-  } else if (completed.length > 0) {
-    payableSeconds = sumCompletedPayableSeconds(completed);
   }
 
   const type = emp.salary_type || "fixed_monthly";
@@ -346,7 +388,13 @@ export function computeDailyEarningsSummary(params: {
     }
   }
 
-  const isApprovedStatus = status === "present" || status === "half" || status === "leave" || status === "absent" || status === "unpaid";
+  const isApprovedStatus =
+    day?.mark !== "pending" &&
+    (status === "present" ||
+      status === "half" ||
+      status === "leave" ||
+      status === "absent" ||
+      status === "unpaid");
   return {
     date,
     status,
@@ -726,5 +774,96 @@ export function computeRangePayrollPreview(args: {
       eligibleDates.length === 0
         ? "All dates in this range are already covered by finalized salary slips."
         : null,
+  };
+}
+
+export type DayReportStatus =
+  | "Report Saved"
+  | "Partially Saved"
+  | "Pending Report"
+  | "No Report";
+
+export function computeDayReportStatus(params: {
+  sessions: Pick<WorkingSession, "status" | "work_report">[];
+  dailyReport?: { content?: string | null } | null;
+  dayStatus: string;
+}): DayReportStatus {
+  const activeOrCompleted = params.sessions.filter(
+    (s) => s.status !== "cancelled",
+  );
+  if (activeOrCompleted.length > 0) {
+    const savedCount = activeOrCompleted.filter((s) =>
+      Boolean(s.work_report && s.work_report.trim()),
+    ).length;
+    if (savedCount === activeOrCompleted.length) return "Report Saved";
+    if (savedCount > 0) return "Partially Saved";
+    return "Pending Report";
+  }
+  if (params.dailyReport?.content?.trim()) return "Report Saved";
+  if (params.dayStatus === "present" || params.dayStatus === "half") {
+    return "Pending Report";
+  }
+  return "No Report";
+}
+
+export type DatePaymentStatus =
+  | "Estimated"
+  | "Unpaid"
+  | "Partially Paid"
+  | "Paid"
+  | "No Earnings";
+
+export function computeDatePaymentStatus<
+  T extends {
+    pay_month: number;
+    pay_year: number;
+    status: string;
+    period_start?: string | null;
+    period_end?: string | null;
+    slip_number?: string;
+    net_pay?: number;
+  },
+>(params: {
+  date: string;
+  estimatedEarnings: number;
+  slips: T[];
+}): {
+  payment_status: DatePaymentStatus;
+  slip_number: string | null;
+  is_finalized: boolean;
+  is_single_day_slip: boolean;
+  recorded_slip_net_pay: number | null;
+} {
+  const slip = isDateLockedBySlip(params.date, params.slips);
+  if (slip) {
+    const isSingleDay = Boolean(
+      slip.period_start &&
+        slip.period_end &&
+        slip.period_start === slip.period_end,
+    );
+    return {
+      payment_status: slip.status === "paid" ? "Paid" : "Unpaid",
+      slip_number: slip.slip_number ?? null,
+      is_finalized: true,
+      is_single_day_slip: isSingleDay,
+      recorded_slip_net_pay:
+        typeof slip.net_pay === "number" ? roundMoney(slip.net_pay) : null,
+    };
+  }
+  if (params.estimatedEarnings <= 0) {
+    return {
+      payment_status: "No Earnings",
+      slip_number: null,
+      is_finalized: false,
+      is_single_day_slip: false,
+      recorded_slip_net_pay: null,
+    };
+  }
+  return {
+    payment_status: "Estimated",
+    slip_number: null,
+    is_finalized: false,
+    is_single_day_slip: false,
+    recorded_slip_net_pay: null,
   };
 }
