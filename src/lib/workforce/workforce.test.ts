@@ -863,10 +863,15 @@ describe("Phase 1: Multiple Attendance Sessions & Punch Error Diagnostics", () =
     expect(sql).toContain("revoke all on table public.workforce_sessions from public, anon, authenticated");
     expect(sql).toContain("grant select, insert, update, delete on table public.workforce_sessions to service_role");
 
-    const ui = readFileSync(
-      resolve(process.cwd(), "src/components/workforce/workforce.tsx"),
-      "utf8",
-    );
+    const ui =
+      readFileSync(
+        resolve(process.cwd(), "src/components/workforce/workforce.tsx"),
+        "utf8",
+      ) +
+      readFileSync(
+        resolve(process.cwd(), "src/components/workforce/employee-portal.tsx"),
+        "utf8",
+      );
     expect(ui).toContain('if ((op === "in" || op === "out") && res.session && me)');
     expect(ui).toContain("function WorkingTimer");
     expect(ui).toContain("Attendance is managed by your organisation.");
@@ -1602,10 +1607,15 @@ describe("Phase 2: Employee Earnings, Daily Work Reports & History", () => {
   it("verifies unified 4-section employee portal, lock messages, lazy loading, and no localStorage sensitive cache", async () => {
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
-    const src = readFileSync(
-      resolve(process.cwd(), "src/components/workforce/workforce.tsx"),
-      "utf8",
-    );
+    const src =
+      readFileSync(
+        resolve(process.cwd(), "src/components/workforce/workforce.tsx"),
+        "utf8",
+      ) +
+      readFileSync(
+        resolve(process.cwd(), "src/components/workforce/employee-portal.tsx"),
+        "utf8",
+      );
     expect(src).toContain('"today"');
     expect(src).toContain('"attendance"');
     expect(src).toContain('"salary"');
@@ -2007,11 +2017,23 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
       resolve(process.cwd(), "src/components/workforce/employee-360-drawer.tsx"),
       "utf8",
     );
+    const employeePortalSrc = readFileSync(
+      resolve(process.cwd(), "src/components/workforce/employee-portal.tsx"),
+      "utf8",
+    );
+    const registerLoaderSrc = readFileSync(
+      resolve(process.cwd(), "src/components/workforce/workforce-register-loader.tsx"),
+      "utf8",
+    );
 
     expect(billingSrc).toContain('dynamic(');
     expect(billingSrc).toContain('ssr: false');
     expect(workforceSrc).toContain('dynamic(');
     expect(workforceSrc).toContain('ssr: false');
+    expect(employeePortalSrc).toContain('from "@/components/workforce/workforce-shared"');
+    expect(employeePortalSrc).not.toContain('from "@/components/workforce/workforce"');
+    expect(registerLoaderSrc).toContain('dynamic(');
+    expect(registerLoaderSrc).toContain('import("@/components/workforce/workforce")');
     expect(drawerSrc).toContain('postWorkforce("save"');
     expect(drawerSrc).toContain("changes: [");
     expect(drawerSrc).toContain("locked_periods");

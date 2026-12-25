@@ -539,8 +539,10 @@ export function Employee360Drawer({
       return {
         present: 0,
         absent: 0,
+        half: 0,
         leave: 0,
         off: 0,
+        notMarked: 0,
         slots: 0,
         actualHours: 0,
         payableHours: 0,
@@ -550,8 +552,10 @@ export function Employee360Drawer({
     }
     let present = 0;
     let absent = 0;
+    let half = 0;
     let leave = 0;
     let off = 0;
+    let notMarked = 0;
     let slots = 0;
     let actualSec = 0;
     let payableSec = 0;
@@ -571,11 +575,13 @@ export function Employee360Drawer({
         monthWorkingDays: Math.max(1, monthLen - 4),
         monthLength: monthLen,
       });
-      if (daily.status === "present" || daily.status === "half") present += 1;
+      if (daily.status === "present") present += 1;
+      else if (daily.status === "half") half += 1;
       else if (daily.status === "absent") absent += 1;
       else if (daily.status === "leave" || daily.status === "unpaid")
         leave += 1;
       else if (daily.status === "off") off += 1;
+      else if (daily.status === "missing") notMarked += 1;
       slots += daily.completed_slots;
       for (const s of dSess) {
         if (s.status === "completed") {
@@ -588,8 +594,10 @@ export function Employee360Drawer({
     return {
       present,
       absent,
+      half,
       leave,
       off,
+      notMarked,
       slots,
       actualHours: Number((actualSec / 3600).toFixed(2)),
       payableHours: Number((payableSec / 3600).toFixed(2)),
@@ -804,6 +812,17 @@ export function Employee360Drawer({
   const activeProfile = profileState.revealed ?? profileState.data;
   const isHourly = empInfo?.salary_type === "hourly";
   const hourlyRate = Number(empInfo?.salary_rate || 0);
+  const employeeInitials = (empInfo?.full_name ?? employee.full_name)
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0])
+    .join("")
+    .toUpperCase();
+  const salaryTypeLabel = (empInfo?.salary_type ?? "")
+    .replaceAll("_", " ")
+    .replace(/^\w/, (letter) => letter.toUpperCase());
 
   // Split days in Attendance tab into active/recorded days vs empty/unmarked days
   const attendanceDayEntries = datesInRange.map((dt) => {
@@ -828,7 +847,7 @@ export function Employee360Drawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[1px] transition-opacity duration-200 motion-reduce:transition-none"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 transition-opacity duration-200 motion-reduce:transition-none"
       role="dialog"
       aria-modal="true"
       aria-label="Employee 360 Dashboard"
@@ -836,41 +855,48 @@ export function Employee360Drawer({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-[100dvh] w-full md:max-w-4xl flex-col bg-background shadow-2xl md:border-l border-border overflow-x-hidden transition-transform duration-200 motion-reduce:transition-none pb-[env(safe-area-inset-bottom)]">
-        {/* Compact Employee Header */}
-        <header className="border-b border-border bg-card px-4 py-3 md:px-5 md:py-4 shrink-0">
-          <div className="flex items-start justify-between gap-2">
+      <div className="flex h-[100dvh] w-full flex-col overflow-x-hidden border-border bg-[#f5f7fa] shadow-2xl transition-transform duration-200 motion-reduce:transition-none pb-[env(safe-area-inset-bottom)] md:max-w-5xl md:border-l">
+        {/* Employee identity and drawer actions */}
+        <header className="border-b border-slate-200 bg-white px-4 py-3 md:px-6 md:py-4 shrink-0">
+          <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <h2 className="text-base md:text-lg font-bold text-foreground truncate">
+              <div className="flex min-w-0 items-center gap-3">
+                <div aria-hidden="true" className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-[#fff0e7] text-sm font-bold text-[#c2410c] md:h-12 md:w-12">
+                  {employeeInitials || "EM"}
+                </div>
+                <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                <h2 className="text-base md:text-lg font-bold text-slate-900 truncate">
                   {empInfo?.full_name ?? employee.full_name}
                 </h2>
-                <span className="rounded-full bg-orange-500/15 px-2.5 py-0.5 text-xs font-semibold text-orange-800 dark:text-orange-300">
+                <span className="rounded-full bg-[#fff0e7] px-2.5 py-0.5 text-xs font-semibold text-[#9a3412]">
                   {empInfo?.employee_code ?? employee.employee_code ?? "EMP"}
                 </span>
                 <span
                   className={`rounded-full px-2 py-0.5 text-xs font-medium capitalize ${
                     (empInfo?.status ?? employee.status ?? "active") === "active"
-                      ? "bg-emerald-500/15 text-emerald-800 dark:text-emerald-300"
+                      ? "bg-emerald-50 text-emerald-800"
                       : "bg-muted text-muted-foreground"
                   }`}
                 >
                   {empInfo?.status ?? employee.status ?? "active"}
                 </span>
                 {data?.active_session && (
-                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:text-emerald-300">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
                     <Clock className="h-3 w-3" />
                     Active Slot {data.active_session.session_number}
                   </span>
                 )}
               </div>
-              <p className="mt-1 text-xs text-muted-foreground truncate">
+              <p className="mt-1 text-xs text-slate-500 truncate">
                 {empInfo?.designation ?? employee.designation ?? "Employee"}
                 {(empInfo?.department ?? employee.department)
                   ? ` · ${empInfo?.department ?? employee.department}`
                   : ""}
                 {joinDate ? ` · Joined ${joinDate}` : ""}
               </p>
+                </div>
+              </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
               {canViewSalary &&
@@ -894,7 +920,7 @@ export function Employee360Drawer({
                     type="button"
                     size="sm"
                     onClick={() => onGenerateSlip(employee.id)}
-                    className="min-h-[44px] md:min-h-[36px] px-2.5 text-xs"
+                    className="min-h-[44px] md:min-h-[36px] px-2.5 text-xs bg-[#c2410c] text-white hover:bg-[#9a3412]"
                   >
                     <FileText className="h-3.5 w-3.5 md:mr-1" />
                     <span className="hidden sm:inline">Generate Slip</span>
@@ -904,7 +930,7 @@ export function Employee360Drawer({
                 type="button"
                 aria-label="Close Employee 360"
                 onClick={onClose}
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:outline-2 focus-visible:outline-orange-600"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-orange-600"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -913,7 +939,7 @@ export function Employee360Drawer({
 
           {/* 6 Section Tabs */}
           <nav
-            className="mt-2.5 flex flex-wrap gap-1 border-b border-border/60 pb-2"
+            className="mt-3 flex gap-1 overflow-x-auto border-t border-slate-100 pt-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             aria-label="Employee 360 sections"
           >
             {visibleTabs.map(([k, label]) => (
@@ -921,10 +947,10 @@ export function Employee360Drawer({
                 key={k}
                 type="button"
                 onClick={() => switchTab(k)}
-                className={`min-h-[44px] md:min-h-[36px] rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                className={`min-h-[40px] shrink-0 rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors ${
                   tab === k
-                    ? "bg-primary text-primary-foreground"
-                    : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                    ? "bg-[#c2410c] text-white shadow-sm"
+                    : "text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                 }`}
               >
                 {label}
@@ -937,16 +963,16 @@ export function Employee360Drawer({
             tab === "attendance" ||
             tab === "reports" ||
             tab === "earnings") && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+            <div className="mt-3 flex flex-wrap items-center gap-1.5">
               {PRESETS.map(([k, label]) => (
                 <button
                   key={k}
                   type="button"
                   onClick={() => setPreset(k)}
-                  className={`min-h-[44px] md:min-h-[32px] rounded-md border px-2.5 py-1 text-xs ${
+                  className={`min-h-[38px] rounded-lg border px-3 py-1.5 text-xs transition-colors ${
                     preset === k
-                      ? "border-primary bg-primary/10 font-semibold text-primary"
-                      : "border-border text-muted-foreground hover:bg-muted"
+                      ? "border-[#c2410c] bg-[#c2410c] font-semibold text-white"
+                      : "border-slate-200 bg-white text-slate-600 hover:bg-slate-50"
                   }`}
                 >
                   {label}
@@ -990,7 +1016,7 @@ export function Employee360Drawer({
         {/* Single Scroll Body */}
         <div
           ref={scrollBodyRef}
-          className="flex-1 overflow-y-auto overscroll-contain p-4 md:p-5 space-y-4"
+          className="flex-1 overflow-y-auto overscroll-contain p-4 md:p-6 space-y-4 md:space-y-5"
         >
           {error && (
             <div
@@ -1020,22 +1046,22 @@ export function Employee360Drawer({
               {tab === "overview" && data && (
                 <div className="space-y-4">
                   <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                    <div className="rounded-xl border border-border bg-card p-3">
-                      <p className="text-[11px] text-muted-foreground">
-                        Present / Absent
+                    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                      <p className="text-[11px] font-medium text-slate-500">
+                        Attendance status
                       </p>
-                      <p className="mt-1 text-lg font-bold">
-                        {periodStats.present} / {periodStats.absent}
+                      <p className="mt-1 text-lg font-bold text-slate-900">
+                        {periodStats.present} present
                       </p>
-                      <p className="text-[11px] text-muted-foreground">
-                        Leave: {periodStats.leave} · Off: {periodStats.off}
+                      <p className="text-[11px] leading-5 text-slate-500">
+                        {periodStats.absent} absent · {periodStats.half} half-day · {periodStats.leave} leave / unpaid · {periodStats.off} weekly off · {periodStats.notMarked} not marked
                       </p>
                     </div>
-                    <div className="rounded-xl border border-border bg-card p-3">
+                    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                       <p className="text-[11px] text-muted-foreground">
                         {showSlots ? "Completed Slots" : "Work Reports"}
                       </p>
-                      <p className="mt-1 text-lg font-bold">
+                      <p className="mt-1 text-lg font-bold text-slate-900">
                         {showSlots ? periodStats.slots : periodStats.reportsCount}
                       </p>
                       <p className="text-[11px] text-muted-foreground">
@@ -1045,11 +1071,11 @@ export function Employee360Drawer({
                       </p>
                     </div>
                     {showSlots && (
-                      <div className="rounded-xl border border-border bg-card p-3">
+                      <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                         <p className="text-[11px] text-muted-foreground">
                           Actual / Payable
                         </p>
-                        <p className="mt-1 text-lg font-bold">
+                        <p className="mt-1 text-lg font-bold text-slate-900">
                           {periodStats.actualHours}h /{" "}
                           {periodStats.payableHours}h
                         </p>
@@ -1059,11 +1085,11 @@ export function Employee360Drawer({
                       </div>
                     )}
                     {canViewSalary && (
-                      <div className="rounded-xl border border-border bg-card p-3">
+                      <div className="rounded-2xl border border-[#fed7aa] bg-[#fff7ed] p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                         <p className="text-[11px] text-muted-foreground">
                           Estimated Earnings
                         </p>
-                        <p className="mt-1 text-lg font-bold text-orange-600 dark:text-orange-400">
+                        <p className="mt-1 text-lg font-bold text-[#c2410c]">
                           {formatMoney(periodStats.estimatedEarnings, currency)}
                         </p>
                         <p className="text-[11px] text-muted-foreground">
@@ -1115,11 +1141,11 @@ export function Employee360Drawer({
                   )}
 
                   {canViewSalary && monthlySummary && (
-                    <div className="rounded-xl border border-border bg-card p-4">
-                      <h3 className="text-sm font-semibold">
+                    <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
+                      <h3 className="text-sm font-semibold text-slate-900">
                         Current Month Payroll ({data.today.slice(0, 7)})
                       </h3>
-                      <div className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4 text-xs">
+                      <div className="mt-3 grid grid-cols-2 gap-3 text-xs sm:grid-cols-4">
                         <div>
                           <p className="text-muted-foreground">
                             Monthly Estimated
@@ -1208,9 +1234,9 @@ export function Employee360Drawer({
                           return (
                             <div
                               key={dt}
-                              className="rounded-xl border border-border bg-card overflow-hidden"
+                              className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3.5 text-xs">
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span className="font-semibold text-foreground">
                                     {dt}
@@ -1242,7 +1268,7 @@ export function Employee360Drawer({
                                     type="button"
                                     aria-expanded={isOpen}
                                     onClick={() => toggleDay(dt)}
-                                    className="inline-flex min-h-[44px] md:min-h-[32px] items-center gap-1 rounded-md border border-border px-2.5 py-1 hover:bg-muted"
+                                    className="inline-flex min-h-[40px] items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50"
                                   >
                                     {isOpen ? (
                                       <>
@@ -1259,7 +1285,7 @@ export function Employee360Drawer({
                               </div>
 
                               {isOpen && (
-                                <div className="border-t border-border bg-muted/20 p-3.5 space-y-3 text-xs">
+                                <div className="space-y-3 border-t border-slate-100 bg-slate-50/70 p-4 text-xs">
                                   {/* Slots */}
                                   {showSlots && (
                                     <div className="space-y-2">
@@ -1278,7 +1304,7 @@ export function Employee360Drawer({
                                           return (
                                             <div
                                               key={s.id}
-                                              className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-background px-3 py-2"
+                                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-3"
                                             >
                                               <div className="min-w-0">
                                                 <p className="font-medium text-foreground">
@@ -1510,7 +1536,7 @@ export function Employee360Drawer({
                                             type="submit"
                                             size="sm"
                                             disabled={mutating}
-                                            className="min-h-[44px] md:min-h-[34px] text-xs"
+                                            className="min-h-[44px] md:min-h-[34px] text-xs bg-[#c2410c] text-white hover:bg-[#9a3412]"
                                           >
                                             Save Correction
                                           </Button>
@@ -1652,7 +1678,7 @@ export function Employee360Drawer({
                       return (
                         <div
                           key={dt}
-                          className="rounded-xl border border-border bg-card p-3.5 space-y-2 text-xs"
+                          className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
@@ -1677,7 +1703,7 @@ export function Employee360Drawer({
                             )}
                           </div>
                           {dTopics.length > 0 && (
-                            <div className="rounded-lg bg-muted/30 p-2.5 space-y-1">
+                            <div className="space-y-1 rounded-xl bg-slate-50 p-3">
                               <p className="font-medium text-foreground">
                                 Slot Teaching / Work Topics
                               </p>
@@ -1694,7 +1720,7 @@ export function Employee360Drawer({
                             </div>
                           )}
                           {dRep && (
-                            <div className="rounded-lg border border-border/70 p-2.5">
+                            <div className="rounded-xl border border-slate-200 p-3">
                               <p className="font-medium text-foreground mb-1">
                                 Daily Work Report
                               </p>
@@ -1714,10 +1740,10 @@ export function Employee360Drawer({
               {tab === "earnings" && data && canViewSalary && (
                 <div className="space-y-4">
                   {monthlySummary && (
-                    <div className="rounded-xl border border-border bg-card p-4 text-xs space-y-2">
+                    <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
                       <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h3 className="text-sm font-semibold">
-                          Earnings Summary (Rate:{" "}
+                        <h3 className="text-sm font-semibold text-slate-900">
+                          {salaryTypeLabel} earnings (Rate:{" "}
                           {formatMoney(
                             Number(
                               data.employee.salary_rate ||
@@ -1735,7 +1761,7 @@ export function Employee360Drawer({
                       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 pt-1">
                         <div>
                           <p className="text-muted-foreground">
-                            Period Estimated (Provisional)
+                            Period estimate · {salaryTypeLabel}
                           </p>
                           <p className="font-semibold text-sm">
                             {formatMoney(
@@ -1805,7 +1831,7 @@ export function Employee360Drawer({
                       return (
                         <div
                           key={dt}
-                          className="rounded-xl border border-border bg-card p-3.5 text-xs space-y-2"
+                          className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <span className="font-semibold">{dt}</span>
@@ -1870,7 +1896,7 @@ export function Employee360Drawer({
                         type="button"
                         size="sm"
                         onClick={() => onGenerateSlip(employee.id)}
-                        className="min-h-[44px] md:min-h-[34px] text-xs"
+                        className="min-h-[44px] md:min-h-[34px] text-xs bg-[#c2410c] text-white hover:bg-[#9a3412]"
                       >
                         <FileText className="mr-1 h-3.5 w-3.5" />
                         Generate Salary Slip
@@ -1890,7 +1916,7 @@ export function Employee360Drawer({
                         {slipsState.items.map((slip) => (
                           <div
                             key={slip.id}
-                            className="rounded-xl border border-border bg-card p-3.5 text-xs space-y-2"
+                            className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4 text-xs shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-semibold text-sm">
@@ -1970,7 +1996,7 @@ export function Employee360Drawer({
                       </div>
 
                       {/* Desktop Table (>= md) */}
-                      <div className="hidden md:block rounded-xl border border-border bg-card overflow-hidden">
+                      <div className="hidden overflow-hidden rounded-2xl border border-slate-200 bg-white md:block">
                         <table className="w-full text-left text-xs">
                           <thead className="border-b border-border bg-muted/20 text-muted-foreground">
                             <tr>
@@ -2108,7 +2134,7 @@ export function Employee360Drawer({
                           type="button"
                           size="sm"
                           onClick={() => onEditEmployee(employee.id)}
-                          className="min-h-[44px] md:min-h-[34px] text-xs"
+                          className="min-h-[44px] md:min-h-[34px] text-xs bg-[#c2410c] text-white hover:bg-[#9a3412]"
                         >
                           <Pencil className="mr-1 h-3.5 w-3.5" />
                           Edit in Employee Form
@@ -2120,8 +2146,8 @@ export function Employee360Drawer({
                     <div className="h-32 animate-pulse rounded-xl bg-muted/50" />
                   ) : (
                     <div className="grid gap-3 sm:grid-cols-2 text-xs">
-                      <div className="rounded-xl border border-border bg-card p-4 space-y-1.5">
-                        <h4 className="font-semibold text-sm mb-2">
+                      <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-white p-4 text-slate-600">
+                        <h4 className="mb-2 text-sm font-semibold text-slate-900">
                           Personal &amp; Communication
                         </h4>
                         <p>
@@ -2160,8 +2186,8 @@ export function Employee360Drawer({
                           </b>
                         </p>
                       </div>
-                      <div className="rounded-xl border border-border bg-card p-4 space-y-1.5">
-                        <h4 className="font-semibold text-sm mb-2">
+                      <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-white p-4 text-slate-600">
+                        <h4 className="mb-2 text-sm font-semibold text-slate-900">
                           Employment &amp; Compensation
                         </h4>
                         <p>
@@ -2211,8 +2237,8 @@ export function Employee360Drawer({
                           </b>
                         </p>
                       </div>
-                      <div className="rounded-xl border border-border bg-card p-4 space-y-1.5 sm:col-span-2">
-                        <h4 className="font-semibold text-sm mb-2">
+                      <div className="space-y-1.5 rounded-2xl border border-slate-200 bg-white p-4 text-slate-600 sm:col-span-2">
+                        <h4 className="mb-2 text-sm font-semibold text-slate-900">
                           Banking &amp; Statutory (Masked by default)
                         </h4>
                         <div className="grid gap-1.5 sm:grid-cols-2">
