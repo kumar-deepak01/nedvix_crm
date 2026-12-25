@@ -41,6 +41,15 @@ const settingsSchema = z.object({
   monthly_proration_policy: z
     .enum(["calendar_days", "fixed_30", "working_days"])
     .optional(),
+  payroll_cycle_type: z
+    .enum(["monthly", "weekly", "biweekly_15", "every_10_days", "flexible"])
+    .optional(),
+  payroll_cycle_anchor_date: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable()
+    .optional(),
+  payroll_payment_day_offset: z.number().int().min(0).max(31).optional(),
 });
 
 export async function GET() {

@@ -12,6 +12,7 @@ import type {
   BrandingSnapshot,
   DocumentTemplateStyle,
   MonthlyProrationPolicy,
+  PayrollCycleType,
 } from "@/lib/billing/types";
 
 export function BrandingTab({
@@ -78,6 +79,15 @@ export function BrandingTab({
   >([]);
   const [prorationPolicy, setProrationPolicy] = useState<MonthlyProrationPolicy>(
     initialSettings.monthly_proration_policy ?? "calendar_days",
+  );
+  const [payrollCycleType, setPayrollCycleType] = useState<PayrollCycleType>(
+    initialSettings.payroll_cycle_type ?? "monthly",
+  );
+  const [payrollCycleAnchorDate, setPayrollCycleAnchorDate] = useState(
+    initialSettings.payroll_cycle_anchor_date ?? "",
+  );
+  const [payrollPaymentDayOffset, setPayrollPaymentDayOffset] = useState(
+    String(initialSettings.payroll_payment_day_offset ?? 0),
   );
 
   // Razorpay & RazorpayX state
@@ -156,6 +166,12 @@ export function BrandingTab({
           auto_send_salary_slip_whatsapp: autoSendWhatsApp,
           salary_slip_template_name: slipTemplateName.trim() || null,
           monthly_proration_policy: prorationPolicy,
+          payroll_cycle_type: payrollCycleType,
+          payroll_cycle_anchor_date: payrollCycleAnchorDate.trim() || null,
+          payroll_payment_day_offset: Math.max(
+            0,
+            Math.min(31, Number(payrollPaymentDayOffset) || 0),
+          ),
         }),
       });
       const json = await res.json();
@@ -510,6 +526,57 @@ export function BrandingTab({
               <option value="fixed_30">Fixed 30-Day Month</option>
               <option value="working_days">Configured Working Days</option>
             </select>
+          </div>
+          <div className="sm:col-span-2 rounded-lg border border-border bg-muted/20 p-3 space-y-3">
+            <div>
+              <h5 className="text-xs font-semibold text-foreground">
+                Payroll Cycle Configuration
+              </h5>
+              <p className="text-[11px] text-muted-foreground">
+                Prefills default salary generation periods. You can still generate Up-to-Date or Custom Date Range slips anytime.
+              </p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Payroll Cycle</Label>
+                <select
+                  disabled={!canEdit}
+                  value={payrollCycleType}
+                  onChange={(e) =>
+                    setPayrollCycleType(e.target.value as PayrollCycleType)
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-2 text-xs"
+                >
+                  <option value="monthly">Monthly</option>
+                  <option value="weekly">Weekly</option>
+                  <option value="biweekly_15">Every 15 days</option>
+                  <option value="every_10_days">Every 10 days</option>
+                  <option value="flexible">Flexible / Manual</option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Cycle Anchor Date (Optional)</Label>
+                <Input
+                  type="date"
+                  disabled={!canEdit}
+                  value={payrollCycleAnchorDate}
+                  onChange={(e) => setPayrollCycleAnchorDate(e.target.value)}
+                  className="h-9 text-xs"
+                />
+              </div>
+              <div className="space-y-1">
+                <Label className="text-xs">Payment Day Offset (Days)</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={31}
+                  disabled={!canEdit}
+                  value={payrollPaymentDayOffset}
+                  onChange={(e) => setPayrollPaymentDayOffset(e.target.value)}
+                  className="h-9 text-xs"
+                />
+              </div>
+            </div>
           </div>
           <div className="space-y-2 sm:col-span-2">
             <div className="flex flex-wrap items-center justify-between gap-2">

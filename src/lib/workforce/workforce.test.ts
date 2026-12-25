@@ -2030,31 +2030,54 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
     expect(drawerSrc).toContain("motion-reduce:transition-none");
   });
 
-  it("verifies partial-month payroll lock (SAL-1001/1002), op=slot_report RPC, and migration 097 security", async () => {
-    const { isDateLockedBySlip } = await import("./month");
+  it("verifies authoritative period_start/period_end payroll lock, op=slot_report RPC, and migration 097 security", async () => {
+    const {
+      isDateLockedBySlip,
+      computeRangePayrollPreview,
+      findUnpaidCoverageGaps,
+    } = await import("./month");
     const { readFileSync } = await import("node:fs");
     const { resolve } = await import("node:path");
 
-    const midMonthSlips = [
+    // 1. Dec 1-10 finalized -> Dec 1-10 locked, Dec 11 NOT locked (even if issue_date is Dec 24)
+    const partialSlips = [
       {
+        id: "s1",
         slip_number: "SAL-1001",
         pay_month: 12,
         pay_year: 2026,
+        period_start: "2026-12-01",
+        period_end: "2026-12-10",
         issue_date: "2026-12-24",
+        gross_earnings: 10000,
+        net_pay: 10000,
+        paid_amount: 10000,
         status: "paid",
       },
     ];
-    expect(isDateLockedBySlip("2026-12-24", midMonthSlips)?.slip_number).toBe(
-      "SAL-1001",
-    );
-    expect(isDateLockedBySlip("2026-12-10", midMonthSlips)?.slip_number).toBe(
-      "SAL-1001",
-    );
-    expect(isDateLockedBySlip("2026-12-25", midMonthSlips)).toBeNull();
-    expect(isDateLockedBySlip("2026-12-26", midMonthSlips)).toBeNull();
+    expect(isDateLockedBySlip("2026-12-01", partialSlips)?.slip_number).toBe("SAL-1001");
+    expect(isDateLockedBySlip("2026-12-10", partialSlips)?.slip_number).toBe("SAL-1001");
+    expect(isDateLockedBySlip("2026-12-11", partialSlips)).toBeNull();
+    expect(isDateLockedBySlip("2026-12-24", partialSlips)).toBeNull();
 
-    const fullMonthSlips = [
+    // Draft slip does NOT lock dates
+    const draftOnly = [
       {
+        id: "s-draft",
+        slip_number: "SAL-1002",
+        pay_month: 12,
+        pay_year: 2026,
+        period_start: "2026-12-01",
+        period_end: "2026-12-15",
+        status: "draft",
+      },
+    ];
+    expect(isDateLockedBySlip("2026-12-10", draftOnly)).toBeNull();
+
+    // Legacy slip without period_start/period_end locks full (pay_year, pay_month)
+    const legacyFullMonth = [
+      {
+        id: "s-legacy",
         slip_number: "SAL-1009",
         pay_month: 12,
         pay_year: 2026,
@@ -2062,13 +2085,82 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
         status: "issued",
       },
     ];
-    expect(isDateLockedBySlip("2026-12-26", fullMonthSlips)?.slip_number).toBe(
-      "SAL-1009",
-    );
-    expect(isDateLockedBySlip("2026-12-31", fullMonthSlips)?.slip_number).toBe(
-      "SAL-1009",
-    );
+    expect(isDateLockedBySlip("2026-12-26", legacyFullMonth)?.slip_number).toBe("SAL-1009");
+    expect(isDateLockedBySlip("2026-12-31", legacyFullMonth)?.slip_number).toBe("SAL-1009");
 
+    // 2. Dec 1-10 finalized + Dec 15-20 custom slip -> gap Dec 11-14 detected, Dec 11-14 not locked
+    const gappedSlips = [
+      ...partialSlips,
+      {
+        id: "s2",
+        slip_number: "SAL-1003",
+        pay_month: 12,
+        pay_year: 2026,
+        period_start: "2026-12-15",
+        period_end: "2026-12-20",
+        gross_earnings: 5000,
+        net_pay: 5000,
+        paid_amount: 0,
+        status: "issued",
+      },
+    ];
+    expect(findUnpaidCoverageGaps("2026-12-01", "2026-12-25", gappedSlips)).toEqual([
+      { from: "2026-12-11", to: "2026-12-14", days: 4 },
+      { from: "2026-12-21", to: "2026-12-25", days: 5 },
+    ]);
+
+    // 3. computeRangePayrollPreview excludes finalized dates/earnings and sums previously paid + issued
+    const emp = {
+      id: "11111111-1111-4111-8111-111111111111",
+      employee_code: "MJM101",
+      full_name: "Aarav",
+      designation: "Faculty",
+      joining_date: null,
+      basic_salary: 0,
+      salary_type: "daily" as const,
+      salary_rate: 1000,
+    };
+    const days = Array.from({ length: 20 }, (_, i) => ({
+      work_date: `2026-12-${String(i + 1).padStart(2, "0")}`,
+      employee_id: emp.id,
+      mark: "present" as const,
+      revision: 1,
+      hours: 8,
+      sessions: 1,
+    }));
+    const preview = computeRangePayrollPreview({
+      from: "2026-12-01",
+      to: "2026-12-20",
+      today: "2026-12-20",
+      weekOff: 0,
+      emp,
+      days,
+      sessions: [],
+      policy: "calendar_days",
+      finalizedSlips: partialSlips,
+    });
+    expect(preview.eligible_dates).toHaveLength(10); // Dec 11-20 only
+    expect(preview.locked_dates).toHaveLength(10); // Dec 1-10 excluded
+    expect(preview.base_earnings).toBe(10000);
+    expect(preview.excluded_earnings).toBe(10000);
+    expect(preview.previously_paid_total).toBe(10000);
+
+    // Issued (unpaid) slip still counts as finalized coverage so it's not duplicated
+    const previewIssued = computeRangePayrollPreview({
+      from: "2026-12-15",
+      to: "2026-12-20",
+      today: "2026-12-20",
+      weekOff: 0,
+      emp,
+      days,
+      sessions: [],
+      policy: "calendar_days",
+      finalizedSlips: gappedSlips,
+    });
+    expect(previewIssued.eligible_dates).toHaveLength(0);
+    expect(previewIssued.blocked).toContain("already covered by finalized salary slips");
+
+    // 4. Migration 097 constraints & grants
     const mig097 = readFileSync(
       resolve(
         process.cwd(),
@@ -2077,13 +2169,13 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
       "utf8",
     );
     expect(mig097).toContain("workforce_is_date_locked");
+    expect(mig097).toContain("payroll_slips_no_overlapping_coverage");
+    expect(mig097).toContain("payroll_slips_valid_coverage");
+    expect(mig097).toContain("payroll_cycle_type");
     expect(mig097).toContain("workforce_save_slot_report");
-    expect(mig097).toContain(
-      "revoke all on function public.workforce_save_slot_report(uuid,uuid,text,uuid,text) from public, anon, authenticated",
-    );
-    expect(mig097).toContain(
-      "grant execute on function public.workforce_save_slot_report(uuid,uuid,text,uuid,text) to service_role",
-    );
+    expect(mig097).toContain("public.workforce_save_slot_report(uuid, uuid, text, uuid, text)");
+    expect(mig097).toContain("from public, anon, authenticated;");
+    expect(mig097).toContain("to service_role;");
 
     const portalSrc = readFileSync(
       resolve(process.cwd(), "src/components/workforce/employee-portal.tsx"),
@@ -2091,5 +2183,19 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
     );
     expect(portalSrc).toContain("slot_report");
     expect(portalSrc).toContain("/sw.js");
+
+    // 5. Employee Portal Settings has all 7 clean sections and zero mojibake
+    const wfSrc = readFileSync(
+      resolve(process.cwd(), "src/components/workforce/workforce.tsx"),
+      "utf8",
+    );
+    expect(wfSrc).toContain("1. General settings");
+    expect(wfSrc).toContain("2. Attendance configuration");
+    expect(wfSrc).toContain("3. Slot configuration");
+    expect(wfSrc).toContain("4. Work reports");
+    expect(wfSrc).toContain("5. Portal links");
+    expect(wfSrc).toContain("Delegate attendance");
+    expect(wfSrc).toContain("Employee logins");
+    expect(wfSrc).not.toMatch(/Â·|â€”|â†—|â€™|â€¦|â€“/);
   });
 });

@@ -64,6 +64,9 @@ export async function resolveOrgBranding(
     auto_send_salary_slip_whatsapp: raw?.auto_send_salary_slip_whatsapp ?? false,
     salary_slip_template_name: raw?.salary_slip_template_name ?? null,
     monthly_proration_policy: raw?.monthly_proration_policy || "calendar_days",
+    payroll_cycle_type: raw?.payroll_cycle_type ?? "monthly",
+    payroll_cycle_anchor_date: raw?.payroll_cycle_anchor_date ?? null,
+    payroll_payment_day_offset: raw?.payroll_payment_day_offset ?? 0,
   };
 
   const displayName =

@@ -17,7 +17,12 @@ import {
 import { maskBankAccountNumber } from "@/lib/billing/calculations";
 import type { PayrollSalarySlip } from "@/lib/billing/types";
 import { isAccountActiveForBackground } from "@/lib/platform/lifecycle";
-import { maskSensitiveId, monthSummary, period } from "@/lib/workforce/month";
+import {
+  computeRangePayrollPreview,
+  maskSensitiveId,
+  monthSummary,
+  period,
+} from "@/lib/workforce/month";
 
 export const runtime = "nodejs";
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{2,47}$/);
@@ -316,7 +321,7 @@ export async function POST(req: NextRequest) {
               ? db
                   .from("payroll_salary_slips")
                   .select(
-                    "id,slip_number,pay_month,pay_year,issue_date,gross_earnings,total_deductions,net_pay,status,payment_date",
+                    "id,slip_number,pay_month,pay_year,period_start,period_end,issue_date,gross_earnings,total_deductions,net_pay,status,payment_date",
                   )
                   .eq("account_id", a)
                   .eq("employee_id", e)
@@ -324,6 +329,22 @@ export async function POST(req: NextRequest) {
                   .in("status", ["issued", "paid"])
               : Promise.resolve({ data: [], error: null }),
           ]);
+        let monthlySlipsFallback: {
+          data: unknown[] | null;
+          error: { code?: string; message?: string } | null;
+        } | null = null;
+        if (monthlySlipsRes.error?.code === "42703" && canViewSalary) {
+          monthlySlipsFallback = await db
+            .from("payroll_salary_slips")
+            .select(
+              "id,slip_number,pay_month,pay_year,issue_date,gross_earnings,total_deductions,net_pay,status,payment_date",
+            )
+            .eq("account_id", a)
+            .eq("employee_id", e)
+            .in("pay_year", years)
+            .in("status", ["issued", "paid"]);
+        }
+        const effectiveSlipsRes = monthlySlipsFallback ?? monthlySlipsRes;
         if (
           empRes.error ||
           !empRes.data ||
@@ -331,14 +352,16 @@ export async function POST(req: NextRequest) {
           sessions.error ||
           reports.error ||
           activeRes.error ||
-          monthlySlipsRes.error
+          effectiveSlipsRes.error
         )
           return deny();
-        const allPeriodSlips = (monthlySlipsRes.data ?? []) as Array<{
+        const allPeriodSlips = (effectiveSlipsRes.data ?? []) as Array<{
           id: string;
           slip_number: string;
           pay_month: number;
           pay_year: number;
+          period_start?: string | null;
+          period_end?: string | null;
           issue_date: string;
           gross_earnings: number;
           total_deductions: number;
@@ -352,6 +375,8 @@ export async function POST(req: NextRequest) {
         const lockedPeriods = allPeriodSlips.map((s) => ({
           pay_year: s.pay_year,
           pay_month: s.pay_month,
+          period_start: s.period_start ?? null,
+          period_end: s.period_end ?? null,
           slip_number: s.slip_number,
         }));
         return json({
@@ -566,36 +591,99 @@ export async function POST(req: NextRequest) {
       if (op === "calculate") {
         if (!permissions.has("payroll.view")) return deny();
         const m = month.parse(b.month);
+        const monthStart = m + "-01";
+        const monthEnd = m + "-" + period(m).length;
+        const fromDate =
+          typeof b.from === "string" && b.from.trim() ? day.parse(b.from) : monthStart;
+        const toDate =
+          typeof b.to === "string" && b.to.trim() ? day.parse(b.to) : monthEnd;
+        const { year: calcYear, m: calcMonth } = period(m);
+        const queryStart = fromDate < monthStart ? fromDate : monthStart;
+        const queryEnd = toDate > monthEnd ? toDate : monthEnd;
         await db.rpc("workforce_reconcile_expired_sessions", { a, e });
-        const [rows, monthSessions] = await Promise.all([
+        const [rows, monthSessions, finalizedSlipsRes] = await Promise.all([
           db
             .from("workforce_days")
             .select(fields)
             .eq("account_id", a)
             .eq("employee_id", e)
-            .gte("work_date", m + "-01")
-            .lte("work_date", m + "-" + period(m).length),
+            .gte("work_date", queryStart)
+            .lte("work_date", queryEnd),
           db
             .from("workforce_sessions")
             .select(sessionFields)
             .eq("account_id", a)
             .eq("employee_id", e)
-            .gte("work_date", m + "-01")
-            .lte("work_date", m + "-" + period(m).length)
+            .gte("work_date", queryStart)
+            .lte("work_date", queryEnd)
             .neq("status", "cancelled")
             .order("clock_in", { ascending: true }),
+          db
+            .from("payroll_salary_slips")
+            .select(
+              "id,slip_number,pay_month,pay_year,period_start,period_end,gross_earnings,net_pay,status",
+            )
+            .eq("account_id", a)
+            .eq("employee_id", e)
+            .in("status", ["issued", "paid"])
+            .or(
+              `and(pay_year.eq.${calcYear},pay_month.eq.${calcMonth}),and(period_start.lte.${queryEnd},period_end.gte.${queryStart})`,
+            ),
         ]);
-        if (rows.error || monthSessions.error) throw rows.error ?? monthSessions.error;
-        return json(
-          monthSummary(
-            m,
-            portal.weekly_off,
-            emp.data,
-            rows.data,
-            org.settings.monthly_proration_policy ?? "calendar_days",
-            monthSessions.data ?? [],
-          ),
+        let finalizedSlipsFallback: {
+          data: unknown[] | null;
+          error: { code?: string; message?: string } | null;
+        } | null = null;
+        if (finalizedSlipsRes.error?.code === "42703") {
+          finalizedSlipsFallback = await db
+            .from("payroll_salary_slips")
+            .select(
+              "id,slip_number,pay_month,pay_year,gross_earnings,net_pay,status",
+            )
+            .eq("account_id", a)
+            .eq("employee_id", e)
+            .eq("pay_year", calcYear)
+            .eq("pay_month", calcMonth)
+            .in("status", ["issued", "paid"]);
+        }
+        const effectiveSlips = finalizedSlipsFallback ?? finalizedSlipsRes;
+        if (rows.error || monthSessions.error || effectiveSlips.error) {
+          throw rows.error ?? monthSessions.error ?? effectiveSlips.error;
+        }
+        const summary = monthSummary(
+          m,
+          portal.weekly_off,
+          emp.data,
+          rows.data,
+          org.settings.monthly_proration_policy ?? "calendar_days",
+          monthSessions.data ?? [],
         );
+        const preview = computeRangePayrollPreview({
+          from: fromDate,
+          to: toDate,
+          today: today(org.timezone),
+          weekOff: portal.weekly_off,
+          emp: emp.data,
+          days: rows.data,
+          sessions: monthSessions.data ?? [],
+          policy: org.settings.monthly_proration_policy ?? "calendar_days",
+          finalizedSlips: (effectiveSlips.data ?? []) as Array<{
+            id: string;
+            slip_number: string;
+            pay_month: number;
+            pay_year: number;
+            period_start?: string | null;
+            period_end?: string | null;
+            gross_earnings: number;
+            net_pay: number;
+            paid_amount?: number | null;
+            status: string;
+          }>,
+        });
+        return json({
+          ...summary,
+          preview,
+        });
       }
       if (!owner) return deny();
       const invite = op === "invite" ? secret() : null;
@@ -980,13 +1068,28 @@ export async function POST(req: NextRequest) {
         .gte("work_date", m + "-01")
         .lte("work_date", m + "-" + period(m).length),
       slips()
-        .select("id,pay_month,pay_year,issue_date,net_pay,status,slip_number,payment_date")
+        .select(
+          "id,pay_month,pay_year,period_start,period_end,issue_date,net_pay,status,slip_number,payment_date",
+        )
         .eq("account_id", a)
         .eq("employee_id", e)
         .eq("pay_year", mYear)
         .eq("pay_month", mMonth)
         .in("status", ["paid", "issued"]),
     ]);
+    let historyRes: {
+      data: unknown[] | null;
+      error: { code?: string; message?: string } | null;
+    } = history;
+    if (historyRes.error?.code === "42703") {
+      historyRes = await slips()
+        .select("id,pay_month,pay_year,issue_date,net_pay,status,slip_number,payment_date")
+        .eq("account_id", a)
+        .eq("employee_id", e)
+        .eq("pay_year", mYear)
+        .eq("pay_month", mMonth)
+        .in("status", ["paid", "issued"]);
+    }
     let sessionsRes: {
       data: unknown[] | null;
       error: { code?: string; message?: string } | null;
@@ -1002,7 +1105,7 @@ export async function POST(req: NextRequest) {
         .neq("status", "cancelled")
         .order("clock_in", { ascending: true });
     }
-    if (days.error || sessionsRes.error || openSession.error || monthReports.error || history.error)
+    if (days.error || sessionsRes.error || openSession.error || monthReports.error || historyRes.error)
       throw Error();
     return json({
       name: org.accountName,
@@ -1014,7 +1117,7 @@ export async function POST(req: NextRequest) {
       sessions: sessionsRes.data ?? [],
       active_session: openSession.data ?? null,
       work_reports: monthReports.data ?? [],
-      history: history.data,
+      history: historyRes.data,
       self: p.self_service,
       work_reports_enabled: p.work_reports_enabled ?? true,
       weekly_off: p.weekly_off,

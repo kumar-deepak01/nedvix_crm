@@ -1,7 +1,10 @@
 "use client";
 
 import { workforce } from "@/components/workforce/workforce";
-import type { monthSummary } from "@/lib/workforce/month";
+import type {
+  computeRangePayrollPreview,
+  monthSummary,
+} from "@/lib/workforce/month";
 import { useMemo, useState } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
@@ -63,6 +66,46 @@ export function SalarySlipEditorModal({
   const [issueDate, setIssueDate] = useState(
     initialSlip?.issue_date ?? now.toISOString().slice(0, 10),
   );
+  const todayIso = now.toISOString().slice(0, 10);
+  const [periodMode, setPeriodMode] = useState<
+    "full_month" | "up_to_date" | "custom_range"
+  >(() => {
+    if (initialSlip?.period_start && initialSlip?.period_end) return "custom_range";
+    const cycle = settings.payroll_cycle_type ?? "monthly";
+    if (cycle === "flexible") return "up_to_date";
+    if (
+      cycle === "weekly" ||
+      cycle === "biweekly_15" ||
+      cycle === "every_10_days"
+    ) {
+      return "custom_range";
+    }
+    return "full_month";
+  });
+  const [customStart, setCustomStart] = useState(() => {
+    if (initialSlip?.period_start) return initialSlip.period_start;
+    const cycle = settings.payroll_cycle_type ?? "monthly";
+    const span =
+      cycle === "weekly"
+        ? 6
+        : cycle === "biweekly_15"
+          ? 14
+          : cycle === "every_10_days"
+            ? 9
+            : 0;
+    if (span > 0) {
+      const d = new Date(now);
+      d.setDate(d.getDate() - span);
+      return d.toISOString().slice(0, 10);
+    }
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  });
+  const [customEnd, setCustomEnd] = useState(
+    () => initialSlip?.period_end ?? todayIso,
+  );
+  const [rangePreview, setRangePreview] = useState<ReturnType<
+    typeof computeRangePayrollPreview
+  > | null>(null);
   const [workingDays, setWorkingDays] = useState(
     String(initialSlip?.working_days ?? 30),
   );
@@ -187,24 +230,116 @@ export function SalarySlipEditorModal({
     ],
   );
 
-  const [reading,setReading]=useState(false);
-  const [source,setSource]=useState<string | null>(null);
-  async function importDays(){
-    if(!selectedEmployee || reading)return;
+  const activePeriod = useMemo(() => {
+    const mm = String(payMonth).padStart(2, "0");
+    const monthStart = `${payYear}-${mm}-01`;
+    const lastDay = new Date(payYear, payMonth, 0).getDate();
+    const monthEnd = `${payYear}-${mm}-${String(lastDay).padStart(2, "0")}`;
+    if (periodMode === "full_month") {
+      return { from: monthStart, to: monthEnd };
+    }
+    if (periodMode === "up_to_date") {
+      const clampedTo =
+        todayIso >= monthStart && todayIso <= monthEnd ? todayIso : monthEnd;
+      return { from: monthStart, to: clampedTo };
+    }
+    return { from: customStart || monthStart, to: customEnd || monthEnd };
+  }, [payMonth, payYear, periodMode, todayIso, customStart, customEnd]);
+
+  const [reading, setReading] = useState(false);
+  const [source, setSource] = useState<string | null>(null);
+  async function importDays() {
+    if (!selectedEmployee || reading) return;
     setReading(true);
-    try{
-      const m=payYear+"-"+String(payMonth).padStart(2,"0");
-      const r=await workforce<ReturnType<typeof monthSummary>>("calculate",{employee:employeeId,month:m});
-      if(r.blocked || r.base===null)throw Error(r.blocked||"Review attendance.");
-      if(!window.confirm("Use "+r.paid+" paid days and "+formatMoney(r.base,currency)+" base pay? Review changes before issuing."))return;
-      setWorkingDays(String(r.working));setPaidDays(String(r.paid));setLwpDays("0");
-      setHalfDays("0");setPaidLeaveDays("0");setHoursWorked(String(r.hours));setSessionsCount(String(r.sessions));
-      setRateUsed(String(r.rate));setSalaryType(r.type);
-      setEarnings([{label:"Attendance base",amount:r.base,is_recurring:true},...(selectedEmployee.default_earnings??[])]);
-      setDeductions(selectedEmployee.default_deductions??[]);
-      setSource(JSON.stringify({employee:employeeId,summary:r}));
+    try {
+      const m = payYear + "-" + String(payMonth).padStart(2, "0");
+      const r = await workforce<
+        ReturnType<typeof monthSummary> & {
+          preview?: ReturnType<typeof computeRangePayrollPreview>;
+        }
+      >("calculate", {
+        employee: employeeId,
+        month: m,
+        from: activePeriod.from,
+        to: activePeriod.to,
+      });
+      if (r.preview) {
+        setRangePreview(r.preview);
+        if (r.preview.blocked) {
+          throw Error(r.preview.blocked);
+        }
+        if (
+          !window.confirm(
+            `Use ${r.preview.paid_days} paid days (${r.preview.period_start} to ${r.preview.period_end}) and ${formatMoney(r.preview.base_earnings, currency)} base pay? Review changes before issuing.`,
+          )
+        ) {
+          return;
+        }
+        setWorkingDays(String(r.preview.working_days));
+        setPaidDays(String(r.preview.paid_days));
+        setLwpDays("0");
+        setHalfDays("0");
+        setPaidLeaveDays("0");
+        setHoursWorked(String(r.preview.payable_hours));
+        setSessionsCount(String(r.preview.sessions_count));
+        setRateUsed(String(r.preview.rate));
+        setSalaryType(r.preview.salary_type);
+        setEarnings([
+          {
+            label: "Attendance base",
+            amount: r.preview.base_earnings,
+            is_recurring: true,
+          },
+          ...(selectedEmployee.default_earnings ?? []),
+        ]);
+        setDeductions(selectedEmployee.default_deductions ?? []);
+        setSource(
+          JSON.stringify({
+            employee: employeeId,
+            from: r.preview.period_start,
+            to: r.preview.period_end,
+            base: r.preview.base_earnings,
+            paid_days: r.preview.paid_days,
+            working_days: r.preview.working_days,
+            hours: r.preview.payable_hours,
+            sessions: r.preview.sessions_count,
+          }),
+        );
+        toast.success("Attendance period imported. Review earnings & deductions before issuing.");
+        return;
+      }
+      if (r.blocked || r.base === null) throw Error(r.blocked || "Review attendance.");
+      if (
+        !window.confirm(
+          "Use " +
+            r.paid +
+            " paid days and " +
+            formatMoney(r.base, currency) +
+            " base pay? Review changes before issuing.",
+        )
+      )
+        return;
+      setWorkingDays(String(r.working));
+      setPaidDays(String(r.paid));
+      setLwpDays("0");
+      setHalfDays("0");
+      setPaidLeaveDays("0");
+      setHoursWorked(String(r.hours));
+      setSessionsCount(String(r.sessions));
+      setRateUsed(String(r.rate));
+      setSalaryType(r.type);
+      setEarnings([
+        { label: "Attendance base", amount: r.base, is_recurring: true },
+        ...(selectedEmployee.default_earnings ?? []),
+      ]);
+      setDeductions(selectedEmployee.default_deductions ?? []);
+      setSource(JSON.stringify({ employee: employeeId, summary: r }));
       toast.success("Base imported. Review any bonuses and deductions.");
-    }catch(e){toast.error(e instanceof Error?e.message:"Check attendance")}finally{setReading(false)}
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Check attendance");
+    } finally {
+      setReading(false);
+    }
   }
 
   function applyCalculatedSalary() {
@@ -256,6 +391,8 @@ export function SalarySlipEditorModal({
           pay_month: payMonth,
           pay_year: payYear,
           issue_date: issueDate,
+          period_start: activePeriod.from,
+          period_end: activePeriod.to,
           working_days: Number(workingDays) || 30,
           paid_days: Number(paidDays) || 0,
           lwp_days: Number(lwpDays) || 0,
@@ -416,11 +553,136 @@ export function SalarySlipEditorModal({
               </div>
             </div>
 
-            <div className="flex flex-wrap gap-2 items-center">
-              <Button type="button" variant="outline" disabled={reading||!employeeId||saving} onClick={()=>void importDays()}>
-                {reading?"Loading…":"Use attendance"}
-              </Button>
-              {source&&<small>Net paid days already include leave and half days. Re-import after a month or employee change.</small>}
+            <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label className="text-xs font-semibold">Calculation Period</Label>
+                <span className="text-[11px] text-muted-foreground">
+                  {activePeriod.from} → {activePeriod.to}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {(
+                  [
+                    ["full_month", "Full Month"],
+                    ["up_to_date", "Up to Current Date"],
+                    ["custom_range", "Custom Range"],
+                  ] as const
+                ).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => {
+                      setPeriodMode(key);
+                      setSource(null);
+                      setRangePreview(null);
+                    }}
+                    className={`rounded-md border px-2 py-1.5 text-[11px] font-medium transition ${
+                      periodMode === key
+                        ? "border-primary bg-primary/10 text-primary"
+                        : "border-border bg-background text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              {periodMode === "custom_range" && (
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">From Date</Label>
+                    <Input
+                      type="date"
+                      value={customStart}
+                      onChange={(e) => {
+                        setCustomStart(e.target.value);
+                        setSource(null);
+                        setRangePreview(null);
+                      }}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <Label className="text-[11px]">To Date</Label>
+                    <Input
+                      type="date"
+                      value={customEnd}
+                      onChange={(e) => {
+                        setCustomEnd(e.target.value);
+                        setSource(null);
+                        setRangePreview(null);
+                      }}
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-wrap gap-2 items-center pt-1">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={reading || !employeeId || saving}
+                  onClick={() => void importDays()}
+                >
+                  {reading ? "Loading..." : "Use attendance"}
+                </Button>
+                {source && (
+                  <small className="text-[11px] text-muted-foreground">
+                    Attendance imported for {activePeriod.from} → {activePeriod.to}. Re-import if you change dates or employee.
+                  </small>
+                )}
+              </div>
+              {rangePreview && (
+                <div className="rounded-md border border-border bg-background p-2.5 text-[11px] space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-foreground">
+                    <span>
+                      Preview: {rangePreview.period_start} → {rangePreview.period_end}
+                    </span>
+                    <span className="text-primary">
+                      Eligible: {formatMoney(rangePreview.base_earnings, currency)}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-muted-foreground">
+                    <span>Eligible days: {rangePreview.eligible_dates.length}</span>
+                    <span>Paid days: {rangePreview.paid_days}</span>
+                    <span>Actual: {rangePreview.actual_hours}h</span>
+                    <span>Payable: {rangePreview.payable_hours}h</span>
+                  </div>
+                  {rangePreview.finalized_slips.length > 0 && (
+                    <div className="border-t border-border/60 pt-1.5 space-y-1 text-muted-foreground">
+                      <div className="flex flex-wrap justify-between gap-2">
+                        <span>
+                          Previously finalized: {rangePreview.finalized_slips.length} slip(s) · Excluded:{" "}
+                          {formatMoney(rangePreview.excluded_earnings, currency)}
+                        </span>
+                        <span>
+                          Paid so far: {formatMoney(rangePreview.previously_paid_total, currency)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {rangePreview.finalized_slips.map((fs) => (
+                          <span
+                            key={fs.id}
+                            className="rounded bg-muted px-1.5 py-0.5 text-[10px]"
+                          >
+                            {fs.slip_number} ({fs.period_start ?? "legacy"}→{fs.period_end ?? "month"} · {formatMoney(fs.net_pay, currency)} · {fs.status})
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {rangePreview.unpaid_gaps.length > 0 && (
+                    <div className="rounded bg-amber-500/10 px-2 py-1 text-amber-800 dark:text-amber-200">
+                      Unpaid coverage gaps detected:{" "}
+                      {rangePreview.unpaid_gaps.map((g) => `${g.from} → ${g.to}`).join(", ")}
+                    </div>
+                  )}
+                  {rangePreview.blocked && (
+                    <div className="rounded bg-destructive/10 px-2 py-1 text-destructive">
+                      {rangePreview.blocked}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
             {/* Flexible Salary Calculator */}
             <div className="rounded-lg border border-border bg-muted/20 p-3 space-y-2.5">

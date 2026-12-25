@@ -8,10 +8,12 @@ import {
 import { deliverSalarySlipViaWhatsApp } from "@/lib/billing/whatsapp-salary";
 
 const patchSlipSchema = z.object({
-  action: z.enum(["mark_paid", "issue_draft", "cancel"]),
+  action: z.enum(["mark_paid", "issue_draft", "cancel", "set_coverage"]),
   payment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   payment_reference: z.string().max(120).optional(),
   cancellation_reason: z.string().max(300).optional(),
+  period_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  period_end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
 
 export async function PATCH(
@@ -75,6 +77,21 @@ export async function PATCH(
       patch.cancelled_at = nowIso;
       patch.cancellation_reason =
         parsed.data.cancellation_reason ?? "Cancelled by user";
+    } else if (parsed.data.action === "set_coverage") {
+      if (!parsed.data.period_start || !parsed.data.period_end) {
+        return NextResponse.json(
+          { error: "Both period_start and period_end are required." },
+          { status: 400 },
+        );
+      }
+      if (parsed.data.period_start > parsed.data.period_end) {
+        return NextResponse.json(
+          { error: "period_start cannot be after period_end." },
+          { status: 400 },
+        );
+      }
+      patch.period_start = parsed.data.period_start;
+      patch.period_end = parsed.data.period_end;
     }
 
     const { data: updated, error } = await adminDb

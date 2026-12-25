@@ -122,6 +122,13 @@ export interface BrandingSnapshot {
   template_style: DocumentTemplateStyle;
 }
 
+export type PayrollCycleType =
+  | "monthly"
+  | "weekly"
+  | "biweekly_15"
+  | "every_10_days"
+  | "flexible";
+
 export interface BillingSettings {
   account_id: string;
   use_crm_branding: boolean;
@@ -150,6 +157,9 @@ export interface BillingSettings {
   auto_send_salary_slip_whatsapp?: boolean;
   salary_slip_template_name?: string | null;
   monthly_proration_policy?: MonthlyProrationPolicy;
+  payroll_cycle_type?: PayrollCycleType;
+  payroll_cycle_anchor_date?: string | null;
+  payroll_payment_day_offset?: number;
 }
 
 export interface BillingItem {
@@ -287,6 +297,8 @@ export interface PayrollSalarySlip {
   pay_month: number;
   pay_year: number;
   issue_date: string;
+  period_start?: string | null;
+  period_end?: string | null;
   working_days: number;
   paid_days: number;
   lwp_days: number;

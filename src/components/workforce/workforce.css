@@ -362,3 +362,93 @@
     transform: none !important;
   }
 }
+
+/* Employee Portal Settings (Admin) — 7-section responsive dashboard */
+.wf-settings-stack {
+  display: grid;
+  gap: 16px;
+}
+.wf-portal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+.wf-portal-section {
+  border: 1px solid var(--edge);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--background);
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.wf-portal-section h3 {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--foreground);
+  margin: 0;
+}
+.wf-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+.wf-field-grid label :is(select, input:not([type="checkbox"])) {
+  width: 100%;
+  margin-top: 4px;
+}
+.wf-check-row {
+  display: flex !important;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.wf-check-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: #ea580c;
+  flex-shrink: 0;
+}
+.wf-policy-preview {
+  border: 1px solid #fed7aa;
+  background: #fff7ed;
+  color: #9a3412;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.wf-link-list {
+  display: grid;
+  gap: 8px;
+}
+.wf-link-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border: 1px solid var(--edge);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--card, #fff);
+}
+.wf-link-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.wf-link-actions a,
+.wf-link-actions button {
+  min-height: 36px !important;
+  padding: 6px 12px !important;
+  font-size: 12px !important;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  background: var(--background);
+}

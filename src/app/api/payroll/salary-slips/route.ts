@@ -11,7 +11,11 @@ import {
 } from "@/lib/billing/permissions";
 import { deliverSalarySlipViaWhatsApp } from "@/lib/billing/whatsapp-salary";
 
-import {monthSummary, period} from "@/lib/workforce/month";
+import {
+  computeRangePayrollPreview,
+  monthSummary,
+  period,
+} from "@/lib/workforce/month";
 const slipItemSchema = z.object({
   component_type: z.enum(["earning", "deduction"]),
   label: z.string().trim().min(1).max(100),
@@ -26,6 +30,8 @@ const createSlipSchema = z.object({
   pay_month: z.number().int().min(1).max(12),
   pay_year: z.number().int().min(2000).max(2100),
   issue_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  period_start: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
+  period_end: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).nullable().optional(),
   working_days: z.number().min(0).max(31).default(30),
   paid_days: z.number().min(0).max(31).default(30),
   lwp_days: z.number().min(0).max(31).default(0),
@@ -178,27 +184,156 @@ export async function POST(request: Request) {
       revSum: number;
       sessCount: number;
     } | null = null;
-    if(input.attendance_review){
-      const m=input.pay_year+"-"+String(input.pay_month).padStart(2,"0");
-      await adminDb.rpc("workforce_reconcile_expired_sessions",{a:ctx.accountId,e:input.employee_id});
-      const [p,days,sessions]=await Promise.all([
-        adminDb.from("workforce_portals").select("weekly_off").eq("account_id",ctx.accountId).eq("active",true).single(),
-        adminDb.from("workforce_days").select("*").eq("account_id",ctx.accountId).eq("employee_id",input.employee_id)
-          .gte("work_date",m+"-01").lte("work_date",m+"-"+period(m).length),
-        adminDb.from("workforce_sessions").select("id,work_date,employee_id,session_number,work_topic,clock_in,clock_out,scheduled_end_at,auto_checkout_at,duration_seconds,payable_seconds,checkout_method,source,status")
-          .eq("account_id",ctx.accountId).eq("employee_id",input.employee_id)
-          .gte("work_date",m+"-01").lte("work_date",m+"-"+period(m).length).neq("status","cancelled"),
+    if (input.attendance_review) {
+      const m = input.pay_year + "-" + String(input.pay_month).padStart(2, "0");
+      const monthStart = m + "-01";
+      const monthEnd = m + "-" + period(m).length;
+      const hasRange = Boolean(input.period_start && input.period_end);
+      const queryStart =
+        hasRange && input.period_start! < monthStart
+          ? input.period_start!
+          : monthStart;
+      const queryEnd =
+        hasRange && input.period_end! > monthEnd ? input.period_end! : monthEnd;
+      await adminDb.rpc("workforce_reconcile_expired_sessions", {
+        a: ctx.accountId,
+        e: input.employee_id,
+      });
+      const [p, days, sessions, finalizedSlipsRes] = await Promise.all([
+        adminDb
+          .from("workforce_portals")
+          .select("weekly_off")
+          .eq("account_id", ctx.accountId)
+          .eq("active", true)
+          .single(),
+        adminDb
+          .from("workforce_days")
+          .select("*")
+          .eq("account_id", ctx.accountId)
+          .eq("employee_id", input.employee_id)
+          .gte("work_date", queryStart)
+          .lte("work_date", queryEnd),
+        adminDb
+          .from("workforce_sessions")
+          .select(
+            "id,work_date,employee_id,session_number,work_topic,clock_in,clock_out,scheduled_end_at,auto_checkout_at,duration_seconds,payable_seconds,checkout_method,source,status",
+          )
+          .eq("account_id", ctx.accountId)
+          .eq("employee_id", input.employee_id)
+          .gte("work_date", queryStart)
+          .lte("work_date", queryEnd)
+          .neq("status", "cancelled"),
+        hasRange
+          ? adminDb
+              .from("payroll_salary_slips")
+              .select(
+                "id,slip_number,pay_month,pay_year,period_start,period_end,gross_earnings,net_pay,status",
+              )
+              .eq("account_id", ctx.accountId)
+              .eq("employee_id", input.employee_id)
+              .in("status", ["issued", "paid"])
+          : Promise.resolve({ data: [], error: null }),
       ]);
-      if(!p.data || days.error || sessions.error || employee.status!=="active")return NextResponse.json({error:"Check employee and portal access"},{status:409});
-      const r=monthSummary(m,p.data.weekly_off,employee,days.data,org.settings.monthly_proration_policy??"calendar_days",sessions.data??[]);
-      if(r.blocked||input.attendance_review!==JSON.stringify({employee:input.employee_id,summary:r})||
-        input.paid_days!==r.paid||input.working_days!==r.working||input.rate_used!==r.rate||
-        input.salary_type!==r.type||input.lwp_days||input.half_days||input.paid_leave_days||
-        input.hours_worked!==r.hours||input.sessions_count!==r.sessions||earnings[0]?.amount!==r.base)
-        return NextResponse.json({error:"Attendance or salary changed. Import the register again."},{status:409});
+      if (
+        !p.data ||
+        days.error ||
+        sessions.error ||
+        finalizedSlipsRes.error ||
+        employee.status !== "active"
+      ) {
+        return NextResponse.json(
+          { error: "Check employee and portal access" },
+          { status: 409 },
+        );
+      }
+      if (hasRange) {
+        const preview = computeRangePayrollPreview({
+          from: input.period_start!,
+          to: input.period_end!,
+          today: input.issue_date,
+          weekOff: p.data.weekly_off,
+          emp: employee,
+          days: days.data,
+          sessions: sessions.data ?? [],
+          policy: org.settings.monthly_proration_policy ?? "calendar_days",
+          finalizedSlips: (finalizedSlipsRes.data ?? []) as Array<{
+            id: string;
+            slip_number: string;
+            pay_month: number;
+            pay_year: number;
+            period_start?: string | null;
+            period_end?: string | null;
+            gross_earnings: number;
+            net_pay: number;
+            paid_amount?: number | null;
+            status: string;
+          }>,
+        });
+        const expectedReview = JSON.stringify({
+          employee: input.employee_id,
+          from: preview.period_start,
+          to: preview.period_end,
+          base: preview.base_earnings,
+          paid_days: preview.paid_days,
+          working_days: preview.working_days,
+          hours: preview.payable_hours,
+          sessions: preview.sessions_count,
+        });
+        if (
+          preview.blocked ||
+          input.attendance_review !== expectedReview ||
+          input.paid_days !== preview.paid_days ||
+          input.working_days !== preview.working_days ||
+          input.rate_used !== preview.rate ||
+          input.salary_type !== preview.salary_type ||
+          input.lwp_days ||
+          input.half_days ||
+          input.paid_leave_days ||
+          input.hours_worked !== preview.payable_hours ||
+          input.sessions_count !== preview.sessions_count ||
+          earnings[0]?.amount !== preview.base_earnings
+        ) {
+          return NextResponse.json(
+            { error: "Attendance or salary changed. Import the register again." },
+            { status: 409 },
+          );
+        }
+      } else {
+        const r = monthSummary(
+          m,
+          p.data.weekly_off,
+          employee,
+          days.data,
+          org.settings.monthly_proration_policy ?? "calendar_days",
+          sessions.data ?? [],
+        );
+        if (
+          r.blocked ||
+          input.attendance_review !==
+            JSON.stringify({ employee: input.employee_id, summary: r }) ||
+          input.paid_days !== r.paid ||
+          input.working_days !== r.working ||
+          input.rate_used !== r.rate ||
+          input.salary_type !== r.type ||
+          input.lwp_days ||
+          input.half_days ||
+          input.paid_leave_days ||
+          input.hours_worked !== r.hours ||
+          input.sessions_count !== r.sessions ||
+          earnings[0]?.amount !== r.base
+        ) {
+          return NextResponse.json(
+            { error: "Attendance or salary changed. Import the register again." },
+            { status: 409 },
+          );
+        }
+      }
       reviewedAttendance = {
         month: m,
-        revSum: (days.data ?? []).reduce((sum, d) => sum + Number((d as { revision?: number }).revision || 0), 0),
+        revSum: (days.data ?? []).reduce(
+          (sum, d) => sum + Number((d as { revision?: number }).revision || 0),
+          0,
+        ),
         sessCount: (sessions.data ?? []).length,
       };
     }
@@ -215,6 +350,48 @@ export async function POST(request: Request) {
 
     const nowIso = new Date().toISOString();
     const status = input.mode === "draft" ? "draft" : "issued";
+    const pStart = input.period_start ?? null;
+    const pEnd = input.period_end ?? null;
+    if (pStart && pEnd && pStart > pEnd) {
+      return NextResponse.json(
+        { error: "period_start cannot be after period_end." },
+        { status: 400 },
+      );
+    }
+
+    if (status === "issued") {
+      const { data: existingSlips } = await adminDb
+        .from("payroll_salary_slips")
+        .select("id, slip_number, pay_month, pay_year, period_start, period_end")
+        .eq("account_id", ctx.accountId)
+        .eq("employee_id", input.employee_id)
+        .in("status", ["issued", "paid"]);
+      const overlap = (existingSlips ?? []).find((s) => {
+        const es = s as {
+          pay_month: number;
+          pay_year: number;
+          period_start?: string | null;
+          period_end?: string | null;
+        };
+        if (pStart && pEnd && es.period_start && es.period_end) {
+          return es.period_start <= pEnd && es.period_end >= pStart;
+        }
+        if (!es.period_start || !es.period_end || !pStart || !pEnd) {
+          return (
+            es.pay_year === input.pay_year && es.pay_month === input.pay_month
+          );
+        }
+        return false;
+      });
+      if (overlap) {
+        return NextResponse.json(
+          {
+            error: `Salary slip ${(overlap as { slip_number: string }).slip_number} already covers overlapping dates in this period.`,
+          },
+          { status: 409 },
+        );
+      }
+    }
 
     const slipPayload = {
       account_id: ctx.accountId,
@@ -224,6 +401,7 @@ export async function POST(request: Request) {
       pay_month: input.pay_month,
       pay_year: input.pay_year,
       issue_date: input.issue_date,
+      ...(pStart && pEnd ? { period_start: pStart, period_end: pEnd } : {}),
       working_days: input.working_days,
       paid_days: input.paid_days,
       lwp_days: input.lwp_days,

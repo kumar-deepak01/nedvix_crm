@@ -28,6 +28,7 @@ import {
   computeDailyEarningsSummary,
   computeMonthlyEarningsBreakdown,
   enumerateDatesDesc,
+  isDateLockedBySlip,
   labels,
   period,
   resolveDateRangePreset,
@@ -54,6 +55,8 @@ export type Employee360Seed = {
 type LockedPeriod = {
   pay_year: number;
   pay_month: number;
+  period_start?: string | null;
+  period_end?: string | null;
   slip_number: string;
 };
 
@@ -485,22 +488,21 @@ export function Employee360Drawer({
 
   function getLockedSlipForDate(dt: string): LockedPeriod | null {
     if (!canViewSalary) return null;
-    const y = Number(dt.slice(0, 4));
-    const m = Number(dt.slice(5, 7));
-    const fromHistory = (data?.locked_periods ?? []).find(
-      (lp) => lp.pay_year === y && lp.pay_month === m,
+    const fromHistory = (data?.locked_periods ?? []).find((lp) =>
+      isDateLockedBySlip(dt, [{ ...lp, status: "issued" }]),
     );
     if (fromHistory) return fromHistory;
     const fromSlips = slipsState.items.find(
       (s) =>
-        s.pay_year === y &&
-        s.pay_month === m &&
-        (s.status === "issued" || s.status === "paid"),
+        (s.status === "issued" || s.status === "paid") &&
+        isDateLockedBySlip(dt, [s]),
     );
     return fromSlips
       ? {
           pay_year: fromSlips.pay_year,
           pay_month: fromSlips.pay_month,
+          period_start: fromSlips.period_start ?? null,
+          period_end: fromSlips.period_end ?? null,
           slip_number: fromSlips.slip_number,
         }
       : null;

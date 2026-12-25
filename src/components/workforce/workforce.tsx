@@ -101,7 +101,7 @@ export const clock = (v?: string | null, tz?: string) =>
         hour: "2-digit",
         minute: "2-digit",
       })
-    : "â€”";
+    : "—";
 type Edit = Pick<Day, "mark" | "hours" | "sessions" | "revision">;
 export function RegisterBoard({
   slug,
@@ -337,7 +337,7 @@ export function RegisterBoard({
             onClick={() =>
               void navigator.clipboard
                 .writeText(inv)
-                .then(() => setNotice("Copied Â· share privately"))
+                .then(() => setNotice("Copied · share privately"))
                 .catch(() => setError("Select and copy the link manually"))
             }
           >
@@ -353,165 +353,262 @@ export function RegisterBoard({
           </button>
         </div>
       )}
-      {!cfg && !error && <p>Loading workspaceâ€¦</p>}
+      {!cfg && !error && <p>Loading workspace…</p>}
       {cfg && mode === "portal" && cfg.owner && (
-        <form key={p?.revision} onSubmit={configure} className="wbox">
-          <h2>{cfg.name} Â· Employee portal</h2>
-          <div className="wrow">
-            <label>
-              Portal ID
-              <input
-                required
-                name="slug"
-                minLength={3}
-                maxLength={48}
-                placeholder="myjeementor"
-                defaultValue={p?.slug}
-                readOnly={!!p}
-              />
-            </label>
-            <label>
-              Weekly off
-              <select name="off" defaultValue={p?.weekly_off ?? 0}>
-                {[
-                  "Sunday",
-                  "Monday",
-                  "Tuesday",
-                  "Wednesday",
-                  "Thursday",
-                  "Friday",
-                  "Saturday",
-                ].map((s, i) => (
-                  <option value={i} key={s}>
-                    {s}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Attendance mode
-              <select
-                name="attendance_mode"
-                defaultValue={p?.attendance_mode ?? "single"}
-              >
-                <option value="single">Single check-in / check-out per day</option>
-                <option value="multiple">Multiple check-in / check-out per day</option>
-              </select>
-            </label>
-            <label>
-              Full-day min hrs
-              <input
-                type="number"
-                name="full_day_min_hours"
-                min={0.5}
-                max={24}
-                step={0.5}
-                placeholder="Optional"
-                defaultValue={p?.full_day_min_hours ?? ""}
-              />
-            </label>
-            <label>
-              Half-day min hrs
-              <input
-                type="number"
-                name="half_day_min_hours"
-                min={0.5}
-                max={24}
-                step={0.5}
-                placeholder="Optional"
-                defaultValue={p?.half_day_min_hours ?? ""}
-              />
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="slot_based_enabled"
-                defaultChecked={p?.slot_based_enabled ?? false}
-              />{" "}
-              Enable slot-based attendance
-            </label>
-            <label>
-              Slot duration (min)
-              <input
-                type="number"
-                name="slot_duration_minutes"
-                min={15}
-                max={720}
-                defaultValue={p?.slot_duration_minutes ?? 90}
-              />
-            </label>
-            <label>
-              Grace period (min, unpaid)
-              <input
-                type="number"
-                name="grace_period_minutes"
-                min={0}
-                max={60}
-                defaultValue={p?.grace_period_minutes ?? 5}
-              />
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="auto_checkout_enabled"
-                defaultChecked={p?.auto_checkout_enabled ?? true}
-              />{" "}
-              Automatic checkout
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="require_work_topic"
-                defaultChecked={p?.require_work_topic ?? false}
-              />{" "}
-              Require work topic before check-in
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="work_reports_enabled"
-                defaultChecked={p?.work_reports_enabled ?? true}
-              />{" "}
-              Allow daily work reports
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="self"
-                defaultChecked={p?.self_service}
-              />{" "}
-              Allow self check-in
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                name="active"
-                defaultChecked={p?.active ?? true}
-              />{" "}
-              Active
-            </label>
-            <button disabled={busy} className="wmain">
+        <form
+          key={p?.revision}
+          onSubmit={configure}
+          className="wbox wf-settings-stack"
+        >
+          <div className="wrow" style={{ margin: 0 }}>
+            <div className="identity">
+              <h2>{cfg.name} · Employee portal settings</h2>
+              <small>
+                Configure attendance rules, slot-based timers, work reports,
+                and portal access.
+              </small>
+            </div>
+            <button disabled={busy} className="wmain" type="submit">
               {p ? "Save settings" : "Launch portal"}
             </button>
           </div>
+
+          <div className="wf-portal-grid">
+            {/* 1. General settings */}
+            <section className="wf-portal-section">
+              <h3>1. General settings</h3>
+              <div className="wf-field-grid">
+                <label>
+                  Portal ID
+                  <input
+                    required
+                    name="slug"
+                    minLength={3}
+                    maxLength={48}
+                    placeholder="myjeementor"
+                    defaultValue={p?.slug}
+                    readOnly={!!p}
+                  />
+                </label>
+                <label>
+                  Weekly off
+                  <select name="off" defaultValue={p?.weekly_off ?? 0}>
+                    {[
+                      "Sunday",
+                      "Monday",
+                      "Tuesday",
+                      "Wednesday",
+                      "Thursday",
+                      "Friday",
+                      "Saturday",
+                    ].map((s, i) => (
+                      <option value={i} key={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <label className="wf-check-row">
+                <input
+                  type="checkbox"
+                  name="active"
+                  defaultChecked={p?.active ?? true}
+                />
+                <span>Portal active (employees and HR can open links)</span>
+              </label>
+            </section>
+
+            {/* 2. Attendance configuration */}
+            <section className="wf-portal-section">
+              <h3>2. Attendance configuration</h3>
+              <div className="wf-field-grid">
+                <label style={{ gridColumn: "1 / -1" }}>
+                  Attendance mode
+                  <select
+                    name="attendance_mode"
+                    defaultValue={p?.attendance_mode ?? "single"}
+                  >
+                    <option value="single">
+                      Single check-in / check-out per day
+                    </option>
+                    <option value="multiple">
+                      Multiple check-in / check-out per day
+                    </option>
+                  </select>
+                </label>
+                <label>
+                  Full-day min hrs
+                  <input
+                    type="number"
+                    name="full_day_min_hours"
+                    min={0.5}
+                    max={24}
+                    step={0.5}
+                    placeholder="Optional"
+                    defaultValue={p?.full_day_min_hours ?? ""}
+                  />
+                </label>
+                <label>
+                  Half-day min hrs
+                  <input
+                    type="number"
+                    name="half_day_min_hours"
+                    min={0.5}
+                    max={24}
+                    step={0.5}
+                    placeholder="Optional"
+                    defaultValue={p?.half_day_min_hours ?? ""}
+                  />
+                </label>
+              </div>
+              <label className="wf-check-row">
+                <input
+                  type="checkbox"
+                  name="self"
+                  defaultChecked={p?.self_service}
+                />
+                <span>Allow employee self check-in &amp; check-out</span>
+              </label>
+            </section>
+
+            {/* 3. Slot configuration */}
+            <section className="wf-portal-section">
+              <h3>3. Slot configuration</h3>
+              <label className="wf-check-row">
+                <input
+                  type="checkbox"
+                  name="slot_based_enabled"
+                  defaultChecked={p?.slot_based_enabled ?? false}
+                />
+                <span>Enable slot-based attendance</span>
+              </label>
+              <div className="wf-field-grid">
+                <label>
+                  Payable slot (min)
+                  <input
+                    type="number"
+                    name="slot_duration_minutes"
+                    min={15}
+                    max={720}
+                    defaultValue={p?.slot_duration_minutes ?? 90}
+                  />
+                </label>
+                <label>
+                  Unpaid grace (min)
+                  <input
+                    type="number"
+                    name="grace_period_minutes"
+                    min={0}
+                    max={60}
+                    defaultValue={p?.grace_period_minutes ?? 5}
+                  />
+                </label>
+              </div>
+              <label className="wf-check-row">
+                <input
+                  type="checkbox"
+                  name="auto_checkout_enabled"
+                  defaultChecked={p?.auto_checkout_enabled ?? true}
+                />
+                <span>Automatic checkout after grace period</span>
+              </label>
+              <label className="wf-check-row">
+                <input
+                  type="checkbox"
+                  name="require_work_topic"
+                  defaultChecked={p?.require_work_topic ?? false}
+                />
+                <span>Require work topic before check-in</span>
+              </label>
+              <div className="wf-policy-preview">
+                <b>Session policy preview:</b>{" "}
+                {p?.slot_duration_minutes ?? 90} min payable slot +{" "}
+                {p?.grace_period_minutes ?? 5} min unpaid grace ={" "}
+                {(p?.slot_duration_minutes ?? 90) +
+                  (p?.grace_period_minutes ?? 5)}{" "}
+                min auto-checkout window.
+              </div>
+            </section>
+
+            {/* 4. Work reports */}
+            <section className="wf-portal-section">
+              <h3>4. Work reports</h3>
+              <label className="wf-check-row">
+                <input
+                  type="checkbox"
+                  name="work_reports_enabled"
+                  defaultChecked={p?.work_reports_enabled ?? true}
+                />
+                <span>Allow daily &amp; slot work reports</span>
+              </label>
+              <small>
+                Work reports are independent of self check-in: employees can
+                submit and edit work reports even when self check-in is disabled
+                and HR marks attendance.
+              </small>
+            </section>
+          </div>
+
+          {/* 5. Portal links */}
           {p?.active && (
-            <div className="wrow">
-              <a
-                href={path + "/attendance?hr=1"}
-                target="_blank"
-                rel="noreferrer"
-              >
-                HR register â†—
-              </a>
-              <a href={path + "/employee"} target="_blank" rel="noreferrer">
-                Employee dashboard â†—
-              </a>
-              {p.self_service && (
-                <a href={path + "/attendance"} target="_blank" rel="noreferrer">
-                  Self check-in â†—
-                </a>
-              )}
-            </div>
+            <section className="wf-portal-section">
+              <h3>5. Portal links</h3>
+              <div className="wf-link-list">
+                {[
+                  {
+                    label: "HR Register",
+                    desc: "For owners and delegated HR attendance managers",
+                    href: path + "/attendance?hr=1",
+                  },
+                  {
+                    label: "Employee Dashboard",
+                    desc: "Attendance, work reports, salary slips, and profile",
+                    href: path + "/employee",
+                  },
+                  ...(p.self_service
+                    ? [
+                        {
+                          label: "Self Check-in",
+                          desc: "Direct employee check-in and slot timer view",
+                          href: path + "/attendance",
+                        },
+                      ]
+                    : []),
+                ].map((item) => (
+                  <div key={item.href} className="wf-link-row">
+                    <div>
+                      <b>{item.label}</b>
+                      <small>{item.desc}</small>
+                    </div>
+                    <div className="wf-link-actions">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const abs =
+                            typeof window !== "undefined"
+                              ? window.location.origin + item.href
+                              : item.href;
+                          void navigator.clipboard
+                            .writeText(abs)
+                            .then(() =>
+                              setNotice(`Copied ${item.label} link`),
+                            )
+                            .catch(() =>
+                              setError("Select and copy the link manually"),
+                            );
+                        }}
+                      >
+                        Copy link
+                      </button>
+                      <a href={item.href} target="_blank" rel="noreferrer">
+                        Open ↗
+                      </a>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
           )}
         </form>
       )}
@@ -529,7 +626,7 @@ export function RegisterBoard({
         >
           <h2>Delegate attendance</h2>
           <small>
-            Use the HR team memberâ€™s CRM profile UUID. Share the HR register
+            Use the HR team member’s CRM profile UUID. Share the HR register
             link with them. This permission does not grant salary access.
           </small>
           <div className="wrow">
@@ -614,13 +711,13 @@ export function RegisterBoard({
               <div className="wrow">
                 {Object.entries(labels).map(([v, l]) => (
                   <span key={v} className={"wt " + v}>
-                    {l} Â·{" "}
+                    {l} ·{" "}
                     {people.filter((m) => current(m.id)?.mark === v).length}
                   </span>
                 ))}
               </div>
             )}
-            {!reg && !error && <p>Loading employeesâ€¦</p>}
+            {!reg && !error && <p>Loading employees…</p>}
             {reg && !people.length && <p>No active employees found.</p>}
             {people.map((m) => {
               const d = current(m.id),
@@ -668,28 +765,28 @@ export function RegisterBoard({
                       {m.full_name}
                     </button>
                     <small>
-                      {m.employee_code} Â· {m.designation}
+                      {m.employee_code} · {m.designation}
                     </small>
                     {empSessions.length > 0 ? (
                       <small>
                         {empSessions
                           .map(
                             (s) =>
-                              `${clock(s.clock_in, cfg.timezone)}â€“${s.clock_out ? clock(s.clock_out, cfg.timezone) : "active"}${s.work_topic ? ` (${s.work_topic})` : ""}`,
+                              `${clock(s.clock_in, cfg.timezone)}–${s.clock_out ? clock(s.clock_out, cfg.timezone) : "active"}${s.work_topic ? ` (${s.work_topic})` : ""}`,
                           )
                           .join(", ")}{" "}
                         ({sumCompletedSessionHours(empSessions)}h)
                       </small>
                     ) : saved?.clock_in ? (
                       <small>
-                        {clock(saved.clock_in, cfg.timezone)} â€“{" "}
+                        {clock(saved.clock_in, cfg.timezone)} –{" "}
                         {clock(saved.clock_out, cfg.timezone)}
                       </small>
                     ) : null}
                     {empReport && (
                       <small>
                         Report: {empReport.content.slice(0, 140)}
-                        {empReport.content.length > 140 ? "â€¦" : ""}
+                        {empReport.content.length > 140 ? "…" : ""}
                       </small>
                     )}
                     {mode === "attendance" && openEmpSession && (
@@ -822,7 +919,7 @@ export function RegisterBoard({
                   value={histEmp}
                   onChange={(e) => setHistEmp(e.target.value)}
                 >
-                  <option value="">Select employeeâ€¦</option>
+                  <option value="">Select employee…</option>
                   {reg.staff.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.full_name} ({m.employee_code})
@@ -844,7 +941,7 @@ export function RegisterBoard({
                   onChange={(e) => setHistTo(e.target.value)}
                 />
               </div>
-              {histBusy && <p>Loading historyâ€¦</p>}
+              {histBusy && <p>Loading history…</p>}
               {!histBusy && histData && (
                 <>
                   {enumerateDatesDesc(histFrom, histTo).map((dt) => {
@@ -856,11 +953,11 @@ export function RegisterBoard({
                     return (
                       <div key={dt} className="wrow person">
                         <div>
-                          <b>{dt}</b> Â·{" "}
+                          <b>{dt}</b> ·{" "}
                           <span className={"wt " + (dayRow?.mark || "missing")}>
                             {dayRow ? labels[dayRow.mark] : "Unmarked"}
                           </span>{" "}
-                          Â· <small>{hrs}h actual / {payHrs}h payable</small>
+                          · <small>{hrs}h actual / {payHrs}h payable</small>
                           {dSess.length > 0 && (
                             <div>
                               <small>
@@ -868,7 +965,7 @@ export function RegisterBoard({
                                 {dSess
                                   .map(
                                     (s) =>
-                                      `#${s.session_number} ${clock(s.clock_in, cfg.timezone)}â€“${s.clock_out ? clock(s.clock_out, cfg.timezone) : "active"}${s.work_topic ? ` (${s.work_topic})` : ""}`,
+                                      `#${s.session_number} ${clock(s.clock_in, cfg.timezone)}–${s.clock_out ? clock(s.clock_out, cfg.timezone) : "active"}${s.work_topic ? ` (${s.work_topic})` : ""}`,
                                   )
                                   .join(" | ")}
                               </small>

@@ -44,7 +44,7 @@ export function isDateLockedBySlip<
     pay_month: number;
     pay_year: number;
     status: string;
-    issue_date?: string | null;
+    period_start?: string | null;
     period_end?: string | null;
     slip_number?: string;
   },
@@ -52,15 +52,13 @@ export function isDateLockedBySlip<
   const y = Number(dateStr.slice(0, 4));
   const m = Number(dateStr.slice(5, 7));
   if (!Number.isFinite(y) || !Number.isFinite(m)) return null;
-  const monthEnd = `${dateStr.slice(0, 7)}-${String(period(dateStr.slice(0, 7)).length).padStart(2, "0")}`;
   return (
     slips.find((s) => {
-      if (s.pay_year !== y || s.pay_month !== m) return false;
       if (s.status !== "issued" && s.status !== "paid") return false;
-      const coverageEnd =
-        s.period_end ??
-        (s.issue_date && s.issue_date < monthEnd ? s.issue_date : monthEnd);
-      return dateStr <= coverageEnd;
+      if (s.period_start && s.period_end) {
+        return dateStr >= s.period_start && dateStr <= s.period_end;
+      }
+      return s.pay_year === y && s.pay_month === m;
     }) ?? null
   );
 }
@@ -534,3 +532,199 @@ export type EmployeeProfileData = {
   updated_at?: string;
   masked: boolean;
 };
+
+export type FinalizedSlipCoverage = {
+  id: string;
+  slip_number: string;
+  pay_month: number;
+  pay_year: number;
+  period_start?: string | null;
+  period_end?: string | null;
+  gross_earnings?: number;
+  net_pay: number;
+  paid_amount?: number | null;
+  status: string;
+  payment_date?: string | null;
+};
+
+export type CoverageGap = {
+  from: string;
+  to: string;
+  days: number;
+};
+
+export function findUnpaidCoverageGaps(
+  from: string,
+  to: string,
+  finalizedSlips: FinalizedSlipCoverage[],
+  joiningDate?: string | null,
+): CoverageGap[] {
+  if (!from || !to || from > to) return [];
+  const start = joiningDate && joiningDate > from ? joiningDate : from;
+  if (start > to) return [];
+  const dates = enumerateDatesDesc(start, to).reverse();
+  const gaps: CoverageGap[] = [];
+  let gapStart: string | null = null;
+  let gapCount = 0;
+  let prevDt = "";
+  for (const dt of dates) {
+    const locked = isDateLockedBySlip(dt, finalizedSlips);
+    if (!locked) {
+      if (!gapStart) gapStart = dt;
+      gapCount += 1;
+      prevDt = dt;
+    } else if (gapStart) {
+      gaps.push({ from: gapStart, to: prevDt, days: gapCount });
+      gapStart = null;
+      gapCount = 0;
+    }
+  }
+  if (gapStart) {
+    gaps.push({ from: gapStart, to: prevDt, days: gapCount });
+  }
+  return gaps;
+}
+
+export function computeRangePayrollPreview(args: {
+  from: string;
+  to: string;
+  today: string;
+  weekOff: number;
+  emp: Pay;
+  days: Day[];
+  sessions: WorkingSession[];
+  policy: MonthlyProrationPolicy;
+  finalizedSlips: FinalizedSlipCoverage[];
+}) {
+  const { from, to, today, weekOff, emp, days, sessions, policy, finalizedSlips } =
+    args;
+  const effectiveTo = to > today ? today : to;
+  const allDates =
+    from <= effectiveTo ? enumerateDatesDesc(from, effectiveTo).reverse() : [];
+  const joinDate = emp.joining_date ?? null;
+  const postJoinDates = allDates.filter((dt) => !joinDate || dt >= joinDate);
+
+  const finalizedForOverlap = finalizedSlips.filter(
+    (s) => s.status === "issued" || s.status === "paid",
+  );
+  const hasLegacyUnscopedSlip = finalizedForOverlap.some(
+    (s) => !s.period_start || !s.period_end,
+  );
+
+  const eligibleDates: string[] = [];
+  const lockedDates: string[] = [];
+  for (const dt of postJoinDates) {
+    if (isDateLockedBySlip(dt, finalizedForOverlap)) lockedDates.push(dt);
+    else eligibleDates.push(dt);
+  }
+
+  const refMonth = from.slice(0, 7);
+  const monthInfo = monthSummary(
+    refMonth,
+    weekOff,
+    emp,
+    days,
+    policy,
+    sessions,
+  );
+
+  let paidDays = 0;
+  let actualSec = 0;
+  let payableSec = 0;
+  let sessionsCount = 0;
+  let excludedEarnings = 0;
+
+  for (const dt of postJoinDates) {
+    const dayRow = days.find((d) => d.work_date === dt);
+    const dSess = sessions.filter(
+      (s) => s.work_date === dt && s.status !== "cancelled",
+    );
+    const daily = computeDailyEarningsSummary({
+      date: dt,
+      day: dayRow,
+      daySessions: dSess,
+      emp,
+      weekOff,
+      policy,
+      monthWorkingDays: monthInfo.working,
+      monthLength: period(refMonth).length,
+    });
+    if (lockedDates.includes(dt)) {
+      excludedEarnings += daily.estimated_earnings;
+      continue;
+    }
+    if (dayRow?.mark === "present" || dayRow?.mark === "leave") paidDays += 1;
+    else if (dayRow?.mark === "half") paidDays += 0.5;
+    actualSec += daily.actual_seconds;
+    payableSec += daily.payable_seconds;
+    sessionsCount += daily.completed_slots;
+  }
+
+  const actualHours = Number((actualSec / 3600).toFixed(2));
+  const payableHours = Number((payableSec / 3600).toFixed(2));
+  const rate = Number(emp.salary_rate || emp.basic_salary || 0);
+  const st = emp.salary_type;
+
+  let baseEarnings = 0;
+  if (st === "hourly") {
+    baseEarnings = calculateSlotHourlyEarnings(payableSec, rate);
+  } else if (st === "daily") {
+    baseEarnings = roundMoney(rate * paidDays);
+  } else if (st === "per_session") {
+    baseEarnings = roundMoney(rate * sessionsCount);
+  } else if (
+    st === "fixed_monthly" ||
+    st === "internship_stipend" ||
+    st === "fixed_plus_commission"
+  ) {
+    const denom =
+      policy === "fixed_30"
+        ? 30
+        : policy === "calendar_days"
+          ? period(refMonth).length
+          : Math.max(1, monthInfo.working);
+    baseEarnings = roundMoney((rate * paidDays) / Math.max(1, denom));
+  } else {
+    baseEarnings = 0;
+  }
+
+  const previouslyPaidTotal = roundMoney(
+    finalizedForOverlap
+      .filter((s) => s.status === "paid")
+      .reduce((acc, s) => acc + Number(s.net_pay || 0), 0),
+  );
+
+  const unpaidGaps = findUnpaidCoverageGaps(
+    from,
+    effectiveTo,
+    finalizedForOverlap,
+    joinDate,
+  );
+
+  return {
+    period_start: from,
+    period_end: to,
+    effective_to: effectiveTo,
+    eligible_dates: eligibleDates,
+    locked_dates: lockedDates,
+    working_days: postJoinDates.filter(
+      (dt) => new Date(dt + "T00:00:00Z").getUTCDay() !== weekOff,
+    ).length,
+    paid_days: paidDays,
+    actual_hours: actualHours,
+    payable_hours: payableHours,
+    sessions_count: sessionsCount,
+    salary_type: st,
+    rate,
+    base_earnings: baseEarnings,
+    excluded_earnings: roundMoney(excludedEarnings),
+    previously_paid_total: previouslyPaidTotal,
+    finalized_slips: finalizedForOverlap,
+    unpaid_gaps: unpaidGaps,
+    has_legacy_unscoped_slip: hasLegacyUnscopedSlip,
+    blocked:
+      eligibleDates.length === 0
+        ? "All dates in this range are already covered by finalized salary slips."
+        : null,
+  };
+}
