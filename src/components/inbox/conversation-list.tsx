@@ -131,60 +131,86 @@ export function ConversationList({
     onAgentsLoadedRef.current = onAgentsLoaded;
   });
 
+  const loadedAccountKeyRef = useRef<string | null>(null);
+  const inFlightRef = useRef(false);
+  const requestSeqRef = useRef(0);
+
   useEffect(() => {
     if (!accountId) return;
+    const accountKey = `${accountId}:${accountRole ?? ""}`;
+    const isAccountChange = loadedAccountKeyRef.current !== accountKey;
+
+    if (!isAccountChange && inFlightRef.current) {
+      return;
+    }
+
+    loadedAccountKeyRef.current = accountKey;
+    const seq = ++requestSeqRef.current;
+    inFlightRef.current = true;
+
     const supabase = createClient();
     let cancelled = false;
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setAgentNames({});
+    if (isAccountChange) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setAgentNames({});
+    }
 
     (async () => {
-      const [{ data, error }, { data: profileRows }, lockedRes] = await Promise.all([
-        supabase
-          .from("conversations")
-          .select(CONVERSATION_SELECT)
-          .order("last_message_at", { ascending: false }),
-        supabase.from("profiles").select("user_id, full_name"),
-        accountRole === "agent"
-          ? supabase.rpc("list_locked_conversations")
-          : Promise.resolve({ data: [] as LockedConversation[], error: null }),
-      ]);
+      try {
+        const [{ data, error }, { data: profileRows }, lockedRes] = await Promise.all([
+          supabase
+            .from("conversations")
+            .select(CONVERSATION_SELECT)
+            .order("last_message_at", { ascending: false }),
+          supabase.from("profiles").select("user_id, full_name"),
+          accountRole === "agent"
+            ? supabase.rpc("list_locked_conversations")
+            : Promise.resolve({ data: [] as LockedConversation[], error: null }),
+        ]);
 
-      if (cancelled) return;
+        if (cancelled || seq !== requestSeqRef.current) return;
 
-      const lockedRows = Array.isArray(lockedRes?.data)
-        ? (lockedRes.data as LockedConversation[])
-        : [];
-      setLockedConversations(lockedRows);
-      onLockedLoadedRef.current?.(lockedRows);
+        const lockedRows = Array.isArray(lockedRes?.data)
+          ? (lockedRes.data as LockedConversation[])
+          : [];
+        setLockedConversations(lockedRows);
+        onLockedLoadedRef.current?.(lockedRows);
 
-      if (profileRows) {
-        const map: Record<string, string> = {};
-        for (const p of profileRows as { user_id: string; full_name: string | null }[]) {
-          if (p.user_id && p.full_name) map[p.user_id] = p.full_name;
+        if (profileRows) {
+          const map: Record<string, string> = {};
+          for (const p of profileRows as { user_id: string; full_name: string | null }[]) {
+            if (p.user_id && p.full_name) map[p.user_id] = p.full_name;
+          }
+          setAgentNames(map);
+          onAgentsLoadedRef.current?.(map);
         }
-        setAgentNames(map);
-        onAgentsLoadedRef.current?.(map);
-      }
 
-      if (error) {
-        // Supabase errors have non-enumerable properties — log fields explicitly
-        console.error("Failed to fetch conversations:", {
-          message: error.message,
-          details: error.details,
-          hint: error.hint,
-          code: error.code,
-        });
+        if (error) {
+          // Supabase errors have non-enumerable properties — log fields explicitly
+          console.error("Failed to fetch conversations:", {
+            message: error.message,
+            details: error.details,
+            hint: error.hint,
+            code: error.code,
+          });
+          setLoading(false);
+          return;
+        }
+
+        onConversationsLoadedRef.current(normalizeConversations(data ?? []));
         setLoading(false);
-        return;
+      } finally {
+        if (seq === requestSeqRef.current) {
+          inFlightRef.current = false;
+        }
       }
-
-      onConversationsLoadedRef.current(normalizeConversations(data ?? []));
-      setLoading(false);
     })();
 
     return () => {
       cancelled = true;
+      if (seq === requestSeqRef.current) {
+        inFlightRef.current = false;
+      }
     };
     // `resyncToken` is included so the parent can force a refetch when
     // the realtime channel reconnects or the tab regains focus — catches

@@ -30,6 +30,7 @@ import {
   mergeFetchedPage,
   prependOlderMessages,
 } from "@/lib/inbox/optimistic-messages";
+import { createInboxPollingController } from "@/lib/inbox/polling-fallback";
 
 // Remembers the agent's show/hide choice for the desktop contact panel
 // across reloads and sessions (device-scoped, like the theme prefs).
@@ -212,15 +213,20 @@ function InboxPageInner() {
     }
   }, []);
 
+  const prevAccountIdRef = useRef<string | null>(null);
+
   // Check WhatsApp connection status on mount (reusing accountId from useAuth)
   useEffect(() => {
     if (!accountId) return;
     let cancelled = false;
-    // Reset tenant-scoped view state immediately when switching accounts.
-    setAgentNames({});
-    setConversations([]);
-    setActiveConversation(null);
-    setMessages([]);
+    // Reset tenant-scoped view state only when switching between accounts.
+    if (prevAccountIdRef.current !== null && prevAccountIdRef.current !== accountId) {
+      setAgentNames({});
+      setConversations([]);
+      setActiveConversation(null);
+      setMessages([]);
+    }
+    prevAccountIdRef.current = accountId;
     const checkConnection = async () => {
       const supabase = createClient();
       const [statusRes, cfgRes] = await Promise.allSettled([
@@ -415,19 +421,17 @@ function InboxPageInner() {
    * missed events. Cheap to fire; the children dedupe on their own.
    */
   useEffect(() => {
+    const controller = createInboxPollingController({
+      onPoll: () => setResyncToken((n) => n + 1),
+      isVisible: () => document.visibilityState === "visible",
+    });
     const onVisibility = () => {
-      if (document.visibilityState === "visible") {
-        setResyncToken((n) => n + 1);
-      }
+      controller.handleVisibilityChange(document.visibilityState === "visible");
     };
     document.addEventListener("visibilitychange", onVisibility);
-    const activeTimer = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        setResyncToken((n) => n + 1);
-      }
-    }, 5 * 60_000);
+    controller.start();
     return () => {
-      clearInterval(activeTimer);
+      controller.dispose();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);

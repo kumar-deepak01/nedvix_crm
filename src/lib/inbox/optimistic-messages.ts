@@ -78,6 +78,24 @@ function unmatchedTemps(temps: Message[], fetched: Message[]): Message[] {
   });
 }
 
+function sameMessageList(a: Message[], b: Message[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const x = a[i];
+    const y = b[i];
+    if (
+      x.id !== y.id ||
+      x.status !== y.status ||
+      x.content_text !== y.content_text ||
+      x.media_url !== y.media_url ||
+      x.content_type !== y.content_type
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function mergeFetchedPage(
   prev: Message[],
   fetched: Message[],
@@ -87,7 +105,8 @@ export function mergeFetchedPage(
   const temps = local.filter(isTempMessage);
   const localReal = local.filter((m) => !isTempMessage(m));
   if (fetched.length === 0) {
-    return [...localReal, ...unmatchedTemps(temps, fetched)];
+    const next = [...localReal, ...unmatchedTemps(temps, fetched)];
+    return sameMessageList(prev, next) ? prev : next;
   }
 
   const fetchedIds = new Set(fetched.map((m) => m.id));
@@ -102,7 +121,8 @@ export function mergeFetchedPage(
     (m) => !fetchedIds.has(m.id) && createdAtMs(m) > newestFetched,
   );
 
-  return [...olderKept, ...fetched, ...newerKept, ...unmatchedTemps(temps, fetched)];
+  const next = [...olderKept, ...fetched, ...newerKept, ...unmatchedTemps(temps, fetched)];
+  return sameMessageList(prev, next) ? prev : next;
 }
 
 export function prependOlderMessages(prev: Message[], older: Message[]): Message[] {

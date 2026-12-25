@@ -27,7 +27,7 @@ export function useRealtime({
   onConversationEvent,
   enabled = true,
 }: UseRealtimeOptions) {
-  const channelRef = useRef<RealtimeChannel | null>(null);
+  const channelsRef = useRef<RealtimeChannel[]>([]);
   const [isConnected, setIsConnected] = useState(false);
 
   // Store latest callbacks in refs to avoid re-subscribing when the
@@ -48,8 +48,13 @@ export function useRealtime({
 
     const supabase = createClient();
     const scopedChannelName = `${channelName}:${accountId}`;
+    const convInsertTopic = `${channelName}:conv-insert:${accountId}`;
+    const convUpdateTopic = `${channelName}:conv-update:${accountId}`;
     const convFilter = { filter: `account_id=eq.${accountId}` };
     let intentionalClose = false;
+    let cancelled = false;
+    let activeChannels: RealtimeChannel[] = [];
+
     const forwardConversation = (payload: {
       eventType: string;
       new: unknown;
@@ -62,55 +67,88 @@ export function useRealtime({
       });
     };
 
-    // Note: `messages` has no `account_id` column (only `conversation_id`),
-    // so RLS scopes message events; `conversations` subscribes ONLY to
-    // account-filtered INSERT and UPDATE (no unfiltered DELETE listener, so
-    // cross-tenant conversation IDs are never delivered to the browser).
-    const channel = supabase
-      .channel(scopedChannelName)
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "messages" },
-        (payload) => {
-          onMessageRef.current?.({
-            eventType: payload.eventType as RealtimeEvent<Message>["eventType"],
-            new: payload.new as Message,
-            old: payload.old as Partial<Message>,
-          });
+    void (async () => {
+      try {
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
+        if (session?.access_token) {
+          await supabase.realtime.setAuth(session.access_token);
         }
-      )
-      .on(
-        "postgres_changes",
-        { event: "INSERT", schema: "public", table: "conversations", ...convFilter },
-        forwardConversation,
-      )
-      .on(
-        "postgres_changes",
-        { event: "UPDATE", schema: "public", table: "conversations", ...convFilter },
-        forwardConversation,
-      )
-      .subscribe((status) => {
-        recordRealtimeStatus(scopedChannelName, status, {
-          intentional: intentionalClose,
-        });
-        setIsConnected(status === "SUBSCRIBED");
-      });
+      } catch {
+        // Proceed with existing Realtime auth state if session/setAuth fails.
+      }
 
-    channelRef.current = channel;
+      if (cancelled) return;
+
+      // Isolate each postgres_changes binding onto its own channel so
+      // `@supabase/realtime-js`'s positional `_updatePostgresBindings` check
+      // cannot mismatch or unsubscribe `messages` if a filtered `conversations`
+      // binding fails or reorders on the server.
+      // Note: `messages` has no `account_id` column (only `conversation_id`),
+      // so RLS scopes message events; `conversations` subscribes ONLY to
+      // account-filtered INSERT and UPDATE (no unfiltered DELETE listener, so
+      // cross-tenant conversation IDs are never delivered to the browser).
+      const messagesChannel = supabase
+        .channel(scopedChannelName)
+        .on(
+          "postgres_changes",
+          { event: "*", schema: "public", table: "messages" },
+          (payload) => {
+            onMessageRef.current?.({
+              eventType: payload.eventType as RealtimeEvent<Message>["eventType"],
+              new: payload.new as Message,
+              old: payload.old as Partial<Message>,
+            });
+          },
+        )
+        .subscribe((status) => {
+          recordRealtimeStatus(scopedChannelName, status, {
+            intentional: intentionalClose,
+          });
+          setIsConnected(status === "SUBSCRIBED");
+        });
+
+      const convInsertChannel = supabase
+        .channel(convInsertTopic)
+        .on(
+          "postgres_changes",
+          { event: "INSERT", schema: "public", table: "conversations", ...convFilter },
+          forwardConversation,
+        )
+        .subscribe();
+
+      const convUpdateChannel = supabase
+        .channel(convUpdateTopic)
+        .on(
+          "postgres_changes",
+          { event: "UPDATE", schema: "public", table: "conversations", ...convFilter },
+          forwardConversation,
+        )
+        .subscribe();
+
+      activeChannels = [messagesChannel, convInsertChannel, convUpdateChannel];
+      channelsRef.current = activeChannels;
+    })();
 
     return () => {
+      cancelled = true;
       intentionalClose = true;
-      supabase.removeChannel(channel);
-      channelRef.current = null;
+      for (const ch of activeChannels) {
+        supabase.removeChannel(ch);
+      }
+      channelsRef.current = [];
       setIsConnected(false);
     };
   }, [channelName, enabled, accountId]);
 
   const unsubscribe = useCallback(() => {
-    if (channelRef.current) {
+    if (channelsRef.current.length > 0) {
       const supabase = createClient();
-      supabase.removeChannel(channelRef.current);
-      channelRef.current = null;
+      for (const ch of channelsRef.current) {
+        supabase.removeChannel(ch);
+      }
+      channelsRef.current = [];
       setIsConnected(false);
     }
   }, []);

@@ -206,6 +206,10 @@ export function MessageThread({
   const [loading, setLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);
+  const isNearBottomRef = useRef(true);
+  const loadedConvIdRef = useRef<string | null>(null);
+  const inFlightMessagesRef = useRef(false);
+  const messagesFetchSeqRef = useRef(0);
   const [olderPages, setOlderPages] = useState<{
     conversationId: string;
     hasOlder: boolean;
@@ -363,40 +367,67 @@ export function MessageThread({
   // arriving while the thread is open don't trigger a full refetch —
   // they only flip hasUnread, which only the reset effect listens to.
   useEffect(() => {
-    if (!conversationId) return;
+    if (!conversationId) {
+      loadedConvIdRef.current = null;
+      inFlightMessagesRef.current = false;
+      messagesFetchSeqRef.current += 1;
+      return;
+    }
 
+    const isConversationSwitch = loadedConvIdRef.current !== conversationId;
+    if (!isConversationSwitch && inFlightMessagesRef.current) {
+      return;
+    }
+
+    loadedConvIdRef.current = conversationId;
+    if (isConversationSwitch) {
+      isNearBottomRef.current = true;
+      setLoading(true);
+    }
+
+    const seq = ++messagesFetchSeqRef.current;
+    inFlightMessagesRef.current = true;
     const supabase = createClient();
     let cancelled = false;
 
     (async () => {
-      setLoading(true);
+      try {
+        const { data, error } = await supabase
+          .from("messages")
+          .select("*")
+          .eq("conversation_id", conversationId)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .limit(MESSAGE_PAGE_SIZE);
 
-      const { data, error } = await supabase
-        .from("messages")
-        .select("*")
-        .eq("conversation_id", conversationId)
-        .order("created_at", { ascending: false })
-        .order("id", { ascending: false })
-        .limit(MESSAGE_PAGE_SIZE);
+        if (cancelled || seq !== messagesFetchSeqRef.current) return;
 
-      if (cancelled) return;
+        if (error) {
+          console.error("Failed to fetch messages:", error);
+        } else {
+          const newestPage = ((data ?? []) as Message[]).slice().reverse();
+          setOlderPages({
+            conversationId,
+            hasOlder: newestPage.length === MESSAGE_PAGE_SIZE,
+          });
+          onMessagesLoadedRef.current(newestPage, conversationId);
+        }
 
-      if (error) {
-        console.error("Failed to fetch messages:", error);
-      } else {
-        const newestPage = ((data ?? []) as Message[]).slice().reverse();
-        setOlderPages({
-          conversationId,
-          hasOlder: newestPage.length === MESSAGE_PAGE_SIZE,
-        });
-        onMessagesLoadedRef.current(newestPage, conversationId);
+        if (!cancelled && seq === messagesFetchSeqRef.current) {
+          setLoading(false);
+        }
+      } finally {
+        if (seq === messagesFetchSeqRef.current) {
+          inFlightMessagesRef.current = false;
+        }
       }
-
-      if (!cancelled) setLoading(false);
     })();
 
     return () => {
       cancelled = true;
+      if (seq === messagesFetchSeqRef.current) {
+        inFlightMessagesRef.current = false;
+      }
     };
     // `resyncToken` is included so the parent can force a refetch when
     // the realtime channel reconnects or the tab regains focus —
@@ -571,7 +602,15 @@ export function MessageThread({
       });
   }, [conversationId, hasUnread]);
 
-  // Auto-scroll to bottom on new messages
+  const handleMessagesScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    isNearBottomRef.current =
+      el.scrollHeight - el.scrollTop - el.clientHeight <= 100;
+  }, []);
+
+  // Auto-scroll to bottom on new messages (only when already near the bottom
+  // or when loading a new conversation; never jump when scrolled up).
   useLayoutEffect(() => {
     const el = scrollRef.current;
     if (!el) return;
@@ -581,7 +620,9 @@ export function MessageThread({
       el.scrollTop = el.scrollHeight - anchor.scrollHeight + anchor.scrollTop;
       return;
     }
-    el.scrollTop = el.scrollHeight;
+    if (isNearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [messages]);
 
   const handleSend = useCallback(
@@ -601,6 +642,7 @@ export function MessageThread({
         created_at: new Date().toISOString(),
         reply_to_message_id: replyToId,
       };
+      isNearBottomRef.current = true;
       onNewMessage(optimisticMsg);
       setReplyTo(null);
 
@@ -665,6 +707,7 @@ export function MessageThread({
         created_at: new Date().toISOString(),
         reply_to_message_id: payload.replyToId,
       };
+      isNearBottomRef.current = true;
       onNewMessage(optimisticMsg);
       setReplyTo(null);
 
@@ -725,6 +768,7 @@ export function MessageThread({
         created_at: new Date().toISOString(),
         reply_to_message_id: replyToId,
       };
+      isNearBottomRef.current = true;
       onNewMessage(optimisticMsg);
 
       try {
@@ -804,6 +848,7 @@ export function MessageThread({
         status: "sending",
         created_at: new Date().toISOString(),
       };
+      isNearBottomRef.current = true;
       onNewMessage(optimisticMsg);
 
       try {
@@ -1305,7 +1350,11 @@ export function MessageThread({
       </div>
 
       {/* Messages Area */}
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4">
+      <div
+        ref={scrollRef}
+        onScroll={handleMessagesScroll}
+        className="flex-1 overflow-y-auto px-3 py-3 sm:px-4 sm:py-4"
+      >
         {loading ? (
           <div className="flex items-center justify-center py-12">
             <div className="h-5 w-5 animate-spin rounded-full border-2 border-primary border-t-transparent" />
