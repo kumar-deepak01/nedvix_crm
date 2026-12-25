@@ -3,11 +3,15 @@ import {
   sendWhatsAppPdf,
   uploadWhatsAppPdf,
 } from "@/lib/whatsapp/meta-api";
-import { requireWorkspaceWhatsAppToken } from "@/lib/whatsapp/require-token";
+import {
+  requireWorkspaceWhatsAppToken,
+  type WorkspaceWhatsAppToken,
+} from "@/lib/whatsapp/require-token";
 import { resolveOrgBranding } from "./branding";
 import {
   buildSalarySlipFilename,
   generateSalarySlipPdf,
+  type PdfImageBytesCache,
 } from "./pdf";
 import type {
   PayrollSalarySlip,
@@ -54,6 +58,9 @@ export async function deliverSalarySlipViaWhatsApp(params: {
   isRetry?: boolean;
   forceResend?: boolean;
   org?: Awaited<ReturnType<typeof resolveOrgBranding>>;
+  templateMeta?: { name: string; language: string; body_text: string } | null;
+  waCreds?: WorkspaceWhatsAppToken | null;
+  imageBytesCache?: PdfImageBytesCache;
 }): Promise<SalarySlipWhatsAppResult> {
   const { adminDb, accountId, slipId, actorUserId, isRetry, forceResend } =
     params;
@@ -164,8 +171,8 @@ export async function deliverSalarySlipViaWhatsApp(params: {
     name: string;
     language: string;
     body_text: string;
-  } | null = null;
-  if (templateName) {
+  } | null = params.templateMeta ?? null;
+  if (templateName && params.templateMeta === undefined) {
     const { data: tplRow } = await adminDb
       .from("message_templates")
       .select("name, language, body_text")
@@ -215,8 +222,12 @@ export async function deliverSalarySlipViaWhatsApp(params: {
 
   try {
     const [waCreds, pdfBytes] = await Promise.all([
-      requireWorkspaceWhatsAppToken(accountId, adminDb),
-      generateSalarySlipPdf(slip as unknown as PayrollSalarySlip, org.snapshot),
+      params.waCreds !== undefined
+        ? Promise.resolve(params.waCreds)
+        : requireWorkspaceWhatsAppToken(accountId, adminDb),
+      generateSalarySlipPdf(slip as unknown as PayrollSalarySlip, org.snapshot, {
+        imageBytesCache: params.imageBytesCache,
+      }),
     ]);
     if (!waCreds?.accessToken || !waCreds?.phoneNumberId) {
       throw new Error("Workspace WhatsApp integration is not configured.");

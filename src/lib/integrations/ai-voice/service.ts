@@ -510,8 +510,12 @@ export async function scheduleAiVoiceCallForEnquiry(params: {
   doNotCall?: boolean;
   isMinor?: boolean;
   enquiryAt?: Date;
+  preloadedActive?: boolean;
 }): Promise<{ scheduled: boolean; reason: string; scheduledFor?: string }> {
-  const active = await isAccountActiveForBackground(params.accountId);
+  const active =
+    params.preloadedActive !== undefined
+      ? params.preloadedActive
+      : await isAccountActiveForBackground(params.accountId);
   if (!active) return { scheduled: false, reason: "ORGANIZATION_RESTRICTED" };
 
   const normalizedPhone = (params.phoneNumber ?? "").replace(/\s+/g, "");

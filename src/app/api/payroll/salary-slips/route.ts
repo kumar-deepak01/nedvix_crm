@@ -161,6 +161,8 @@ export async function POST(request: Request) {
     const deductions = input.items.filter((i) => i.component_type === "deduction");
     const totals = calculateSalarySlipTotals({ earnings, deductions });
 
+    const org = await resolveOrgBranding(adminDb, ctx.accountId);
+
     const { data: slipNumber, error: numErr } = await adminDb.rpc(
       "next_billing_document_number",
       { p_account_id: ctx.accountId, p_doc_type: "salary_slip" },
@@ -171,8 +173,6 @@ export async function POST(request: Request) {
         { status: 500 },
       );
     }
-
-    const org = await resolveOrgBranding(adminDb, ctx.accountId);
     if(input.attendance_review){
       const m=input.pay_year+"-"+String(input.pay_month).padStart(2,"0");
       const [p,days]=await Promise.all([

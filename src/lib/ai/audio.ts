@@ -30,6 +30,8 @@ export interface InboundAudioPayload {
   mediaId: string
   mimeType: string
   mediaUrl?: string | null
+  preloadedBuffer?: Buffer
+  preloadedMimeType?: string
 }
 
 export interface InMemoryAudio {
@@ -66,11 +68,26 @@ export async function fetchInboundAudioInMemory(args: {
   mimeType: string
   mediaUrl?: string | null
   accessToken: string
+  preloadedBuffer?: Buffer
+  preloadedMimeType?: string
 }): Promise<InMemoryAudio | null> {
-  const normalizedMime = normalizeAudioMimeType(args.mimeType)
+  const normalizedMime = normalizeAudioMimeType(
+    args.preloadedMimeType ?? args.mimeType,
+  )
   if (!normalizedMime) {
     console.warn('[ai audio] unsupported audio mime type:', args.mimeType)
     return null
+  }
+
+  if (
+    args.preloadedBuffer &&
+    args.preloadedBuffer.byteLength > 0 &&
+    args.preloadedBuffer.byteLength <= MAX_INBOUND_AUDIO_BYTES
+  ) {
+    return {
+      base64: args.preloadedBuffer.toString('base64'),
+      mimeType: normalizedMime,
+    }
   }
 
   let buffer: Buffer | null = null

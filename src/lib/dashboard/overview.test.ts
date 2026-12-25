@@ -4,6 +4,7 @@ import {
   busiestBucket,
   busiestHours,
   compare,
+  createDashboardOverviewController,
   loadOverview,
   minutesBetween,
   needsSetup,
@@ -12,6 +13,7 @@ import {
   setupSteps,
   splitDuration,
   waitTone,
+  type DashboardOverview,
   type SeriesPoint,
 } from './overview'
 
@@ -156,5 +158,222 @@ describe('loadOverview', () => {
   it('throws the RPC error', async () => {
     const rpc = vi.fn().mockResolvedValue({ data: null, error: { message: 'boom' } })
     await expect(loadOverview({ rpc } as never, 7, 'UTC')).rejects.toEqual({ message: 'boom' })
+  })
+})
+
+describe('createDashboardOverviewController', () => {
+  it('coalesces polling and multiple realtime events while a request is pending into one trailing refresh', async () => {
+    let resolveFirst!: (v: DashboardOverview) => void
+    let resolveSecond!: (v: DashboardOverview) => void
+    const fetchOverview = vi
+      .fn<(days: 1 | 7 | 30 | 90) => Promise<DashboardOverview>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveFirst = res
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveSecond = res
+          }),
+      )
+
+    const onSuccess = vi.fn()
+    const onError = vi.fn()
+    const ctrl = createDashboardOverviewController({ fetchOverview, onSuccess, onError })
+
+    const p1 = ctrl.refresh(30)
+    expect(ctrl.isInFlight()).toBe(true)
+    expect(fetchOverview).toHaveBeenCalledTimes(1)
+
+    // 60s poll + multiple realtime events arrive while first request is still pending
+    await ctrl.refresh(30)
+    await ctrl.refresh(30)
+    await ctrl.refresh(30)
+    expect(fetchOverview).toHaveBeenCalledTimes(1)
+
+    resolveFirst({ days: 30 } as DashboardOverview)
+    // Wait for microtasks so trailing refresh starts
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(fetchOverview).toHaveBeenCalledTimes(2)
+
+    resolveSecond({ days: 30 } as DashboardOverview)
+    await p1
+    expect(ctrl.isInFlight()).toBe(false)
+    expect(onSuccess).toHaveBeenCalledTimes(2)
+    expect(onError).not.toHaveBeenCalled()
+  })
+
+  it('drops stale responses when date range changes mid-flight and immediately fetches the new range', async () => {
+    let resolveOld!: (v: DashboardOverview) => void
+    let resolveNew!: (v: DashboardOverview) => void
+    const fetchOverview = vi
+      .fn<(days: 1 | 7 | 30 | 90) => Promise<DashboardOverview>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveOld = res
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveNew = res
+          }),
+      )
+
+    const onSuccess = vi.fn()
+    const onError = vi.fn()
+    const ctrl = createDashboardOverviewController({ fetchOverview, onSuccess, onError })
+
+    const p1 = ctrl.refresh(7)
+    // User switches date range to 90 while 7-day query is still pending
+    await ctrl.refresh(90)
+    expect(fetchOverview).toHaveBeenCalledTimes(1)
+
+    resolveOld({ days: 7 } as DashboardOverview)
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Stale 7-day response must NOT be applied; 90-day query must run immediately
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(fetchOverview).toHaveBeenNthCalledWith(2, 90, expect.any(AbortSignal))
+
+    resolveNew({ days: 90 } as DashboardOverview)
+    await p1
+    expect(onSuccess).toHaveBeenCalledTimes(1)
+    expect(onSuccess).toHaveBeenCalledWith({ days: 90 })
+  })
+
+  it('cancels pending trailing refreshes on dispose and supports StrictMode reset', async () => {
+    let resolvePending!: (v: DashboardOverview) => void
+    const fetchOverview = vi
+      .fn<(days: 1 | 7 | 30 | 90) => Promise<DashboardOverview>>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolvePending = res
+          }),
+      )
+      .mockResolvedValueOnce({ days: 30 } as DashboardOverview)
+
+    const onSuccess = vi.fn()
+    const ctrl = createDashboardOverviewController({
+      fetchOverview,
+      onSuccess,
+      onError: vi.fn(),
+    })
+
+    const p1 = ctrl.refresh(30)
+    await ctrl.refresh(30)
+    ctrl.dispose()
+    resolvePending({ days: 30 } as DashboardOverview)
+    await p1
+
+    expect(fetchOverview).toHaveBeenCalledTimes(1)
+    expect(onSuccess).not.toHaveBeenCalled()
+
+    // StrictMode remount resets disposed flag
+    ctrl.reset()
+    await ctrl.refresh(30)
+    expect(fetchOverview).toHaveBeenCalledTimes(2)
+    expect(onSuccess).toHaveBeenCalledTimes(1)
+  })
+
+  it('aborts a never-settling dashboard_overview RPC on timeout, preserves pending range refresh, and ignores late responses', async () => {
+    vi.useFakeTimers()
+    try {
+      let firstSignal: AbortSignal | null = null
+      let resolveLate!: (v: DashboardOverview) => void
+      const fetchOverview = vi
+        .fn<(days: 1 | 7 | 30 | 90, signal: AbortSignal) => Promise<DashboardOverview>>()
+        .mockImplementationOnce((_days, signal) => {
+          firstSignal = signal
+          return new Promise((res) => {
+            resolveLate = res
+          })
+        })
+        .mockResolvedValueOnce({ days: 90 } as DashboardOverview)
+
+      const onSuccess = vi.fn()
+      const onError = vi.fn()
+      const ctrl = createDashboardOverviewController({
+        fetchOverview,
+        onSuccess,
+        onError,
+        timeoutMs: 25_000,
+      })
+
+      const p1 = ctrl.refresh(7)
+      // Continuous bursts + date-range switch while 7-day RPC is hung
+      await ctrl.refresh(30)
+      await ctrl.refresh(90)
+      await ctrl.refresh(90)
+      expect(fetchOverview).toHaveBeenCalledTimes(1)
+      expect(firstSignal!.aborted).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(25_000)
+      await p1
+
+      expect(firstSignal!.aborted).toBe(true)
+      expect(fetchOverview).toHaveBeenCalledTimes(2)
+      expect(fetchOverview).toHaveBeenNthCalledWith(2, 90, expect.any(AbortSignal))
+      expect(onSuccess).toHaveBeenCalledTimes(1)
+      expect(onSuccess).toHaveBeenCalledWith({ days: 90 })
+      expect(onError).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+
+      // Late response from aborted 7-day call is ignored
+      resolveLate({ days: 7 } as DashboardOverview)
+      await Promise.resolve()
+      expect(onSuccess).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts in-flight request and clears timers on account switch / unmount (dispose)', async () => {
+    vi.useFakeTimers()
+    try {
+      let capturedSignal: AbortSignal | null = null
+      let resolveLate!: (v: DashboardOverview) => void
+      const fetchOverview = vi
+        .fn<(days: 1 | 7 | 30 | 90, signal: AbortSignal) => Promise<DashboardOverview>>()
+        .mockImplementationOnce((_days, signal) => {
+          capturedSignal = signal
+          return new Promise((res) => {
+            resolveLate = res
+          })
+        })
+
+      const onSuccess = vi.fn()
+      const onError = vi.fn()
+      const ctrl = createDashboardOverviewController({
+        fetchOverview,
+        onSuccess,
+        onError,
+        timeoutMs: 25_000,
+      })
+
+      const p1 = ctrl.refresh(30)
+      await ctrl.refresh(90)
+      ctrl.dispose()
+      await p1
+
+      expect(capturedSignal!.aborted).toBe(true)
+      expect(ctrl.isInFlight()).toBe(false)
+      expect(vi.getTimerCount()).toBe(0)
+
+      resolveLate({ days: 30 } as DashboardOverview)
+      await Promise.resolve()
+      expect(onSuccess).not.toHaveBeenCalled()
+      expect(onError).not.toHaveBeenCalled()
+      expect(fetchOverview).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

@@ -1,7 +1,7 @@
 "use client";
 import { RegisterBoard } from "@/components/workforce/workforce";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Ban,
   Copy,
@@ -23,6 +23,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "@/hooks/use-auth";
 import { formatMoney } from "@/lib/billing/calculations";
 import type {
   BillingInvoice,
@@ -124,6 +125,7 @@ function formatShortDate(iso: string): string {
 }
 
 export default function BillingAndPayrollPage() {
+  const { accountId } = useAuth();
   const [loading, setLoading] = useState(true);
   const [accessError, setAccessError] = useState<string | null>(null);
   const [tab, setTab] = useState<ActiveTab>("invoices");
@@ -150,11 +152,19 @@ export default function BillingAndPayrollPage() {
   // Invoices state
   const [invoices, setInvoices] = useState<BillingInvoice[]>([]);
   const [invSearch, setInvSearch] = useState("");
+  const [debouncedInvSearch, setDebouncedInvSearch] = useState("");
   const [invStatus, setInvStatus] = useState("all");
   const [invMonth, setInvMonth] = useState("");
   const [invFrom, setInvFrom] = useState("");
   const [invTo, setInvTo] = useState("");
   const [savedItems, setSavedItems] = useState<BillingItem[]>([]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedInvSearch(invSearch);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [invSearch]);
 
   // Payroll state
   const [employees, setEmployees] = useState<PayrollEmployee[]>([]);
@@ -211,16 +221,202 @@ export default function BillingAndPayrollPage() {
   const canManageEmployees = permissions.includes("payroll.manage");
   const canGenerateSlip = permissions.includes("payroll.generate");
 
+  const loadedResourcesRef = useRef<{
+    items: boolean;
+    payments: boolean;
+    employees: boolean;
+    slips: boolean;
+  }>({ items: false, payments: false, employees: false, slips: false });
+  const invoicesAbortRef = useRef<AbortController | null>(null);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const tabAbortRef = useRef<AbortController | null>(null);
+  const accountGenRef = useRef(0);
+  const overviewPermsRef = useRef<string[]>([]);
+
+  const fetchInvoices = useCallback(async () => {
+    if (!overviewPermsRef.current.includes("billing.view")) return;
+    const gen = accountGenRef.current;
+    invoicesAbortRef.current?.abort();
+    const ac = new AbortController();
+    invoicesAbortRef.current = ac;
+
+    const invUrl = new URL("/api/billing/invoices", window.location.origin);
+    if (debouncedInvSearch) invUrl.searchParams.set("search", debouncedInvSearch);
+    if (invStatus !== "all") invUrl.searchParams.set("status", invStatus);
+    if (invMonth) invUrl.searchParams.set("month", invMonth);
+    if (invFrom) invUrl.searchParams.set("from", invFrom);
+    if (invTo) invUrl.searchParams.set("to", invTo);
+
+    try {
+      const res = await fetch(invUrl.toString(), {
+        cache: "no-store",
+        signal: ac.signal,
+      });
+      if (!res.ok || ac.signal.aborted || gen !== accountGenRef.current) return;
+      const d = await res.json();
+      if (!ac.signal.aborted && gen === accountGenRef.current) {
+        setInvoices(d.invoices ?? []);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      if (gen === accountGenRef.current) {
+        toast.error("Failed to load invoices.");
+      }
+    }
+  }, [debouncedInvSearch, invStatus, invMonth, invFrom, invTo]);
+
+  const fetchTabResources = useCallback(
+    async (
+      targetTab: ActiveTab,
+      perms: string[],
+      forceRefresh = false,
+    ) => {
+      const gen = accountGenRef.current;
+      tabAbortRef.current?.abort();
+      const ac = new AbortController();
+      tabAbortRef.current = ac;
+      const promises: Promise<void>[] = [];
+
+      if (perms.includes("billing.view")) {
+        if (
+          (targetTab === "invoices" || invoiceModalOpen) &&
+          (forceRefresh || !loadedResourcesRef.current.items)
+        ) {
+          loadedResourcesRef.current.items = true;
+          promises.push(
+            fetch("/api/billing/items", { cache: "no-store", signal: ac.signal })
+              .then((r) => {
+                if (!r.ok || ac.signal.aborted || gen !== accountGenRef.current) {
+                  if (gen === accountGenRef.current) loadedResourcesRef.current.items = false;
+                  return null;
+                }
+                return r.json();
+              })
+              .then((d) => {
+                if (d && !ac.signal.aborted && gen === accountGenRef.current) {
+                  setSavedItems(d.items ?? []);
+                }
+              })
+              .catch(() => {
+                if (gen === accountGenRef.current) loadedResourcesRef.current.items = false;
+              }),
+          );
+        }
+        if (
+          targetTab === "payments" &&
+          (forceRefresh || !loadedResourcesRef.current.payments)
+        ) {
+          loadedResourcesRef.current.payments = true;
+          promises.push(
+            fetch("/api/billing/payments", { cache: "no-store", signal: ac.signal })
+              .then((r) => {
+                if (!r.ok || ac.signal.aborted || gen !== accountGenRef.current) {
+                  if (gen === accountGenRef.current) loadedResourcesRef.current.payments = false;
+                  return null;
+                }
+                return r.json();
+              })
+              .then((d) => {
+                if (d && !ac.signal.aborted && gen === accountGenRef.current) {
+                  setPaymentsList(d.payments ?? []);
+                  setPaymentLinksList(d.payment_links ?? []);
+                }
+              })
+              .catch(() => {
+                if (gen === accountGenRef.current) loadedResourcesRef.current.payments = false;
+              }),
+          );
+        }
+      }
+
+      if (perms.includes("payroll.view")) {
+        if (
+          (targetTab === "employees" ||
+            targetTab === "salary_slips" ||
+            targetTab === "attendance" ||
+            slipModalOpen ||
+            bulkModalOpen) &&
+          (forceRefresh || !loadedResourcesRef.current.employees)
+        ) {
+          loadedResourcesRef.current.employees = true;
+          promises.push(
+            fetch("/api/payroll/employees", { cache: "no-store", signal: ac.signal })
+              .then((r) => {
+                if (!r.ok || ac.signal.aborted || gen !== accountGenRef.current) {
+                  if (gen === accountGenRef.current) loadedResourcesRef.current.employees = false;
+                  return null;
+                }
+                return r.json();
+              })
+              .then((d) => {
+                if (d && !ac.signal.aborted && gen === accountGenRef.current) {
+                  setEmployees(d.employees ?? []);
+                }
+              })
+              .catch(() => {
+                if (gen === accountGenRef.current) loadedResourcesRef.current.employees = false;
+              }),
+          );
+        }
+        if (
+          targetTab === "salary_slips" &&
+          (forceRefresh || !loadedResourcesRef.current.slips)
+        ) {
+          loadedResourcesRef.current.slips = true;
+          promises.push(
+            fetch("/api/payroll/salary-slips", { cache: "no-store", signal: ac.signal })
+              .then((r) => {
+                if (!r.ok || ac.signal.aborted || gen !== accountGenRef.current) {
+                  if (gen === accountGenRef.current) loadedResourcesRef.current.slips = false;
+                  return null;
+                }
+                return r.json();
+              })
+              .then((d) => {
+                if (d && !ac.signal.aborted && gen === accountGenRef.current) {
+                  setSlips(d.salary_slips ?? []);
+                }
+              })
+              .catch(() => {
+                if (gen === accountGenRef.current) loadedResourcesRef.current.slips = false;
+              }),
+          );
+        }
+      }
+
+      if (promises.length > 0) {
+        await Promise.all(promises);
+      }
+    },
+    [invoiceModalOpen, slipModalOpen, bulkModalOpen],
+  );
+
   const loadAll = useCallback(async () => {
+    const gen = accountGenRef.current;
+    loadAbortRef.current?.abort();
+    const ac = new AbortController();
+    loadAbortRef.current = ac;
+
     setLoading(true);
     setAccessError(null);
+    loadedResourcesRef.current = {
+      items: false,
+      payments: false,
+      employees: false,
+      slips: false,
+    };
     try {
       const ovUrl = new URL("/api/billing/overview", window.location.origin);
       if (invFrom) ovUrl.searchParams.set("from", invFrom);
       if (invTo) ovUrl.searchParams.set("to", invTo);
 
-      const ovRes = await fetch(ovUrl.toString(), { cache: "no-store" });
+      const ovRes = await fetch(ovUrl.toString(), {
+        cache: "no-store",
+        signal: ac.signal,
+      });
+      if (ac.signal.aborted || gen !== accountGenRef.current) return;
       const ovJson = await ovRes.json();
+      if (ac.signal.aborted || gen !== accountGenRef.current) return;
       if (!ovRes.ok) {
         setAccessError(ovJson.error || "Access denied");
         return;
@@ -229,60 +425,73 @@ export default function BillingAndPayrollPage() {
       setAccountName(ovJson.account_name);
       setNextEmployeeCode(ovJson.next_employee_code ?? null);
       setCurrency(ovJson.default_currency || "INR");
-      setPermissions(ovJson.permissions || []);
+      const perms: string[] = ovJson.permissions || [];
+      overviewPermsRef.current = perms;
+      setPermissions(perms as BillingPermission[]);
       setBranding(ovJson.branding);
       setSettings(ovJson.settings);
       setSummary(ovJson.summary);
 
-      const perms: string[] = ovJson.permissions || [];
-      const promises: Promise<void>[] = [];
-
-      if (perms.includes("billing.view")) {
-        const invUrl = new URL("/api/billing/invoices", window.location.origin);
-        if (invSearch) invUrl.searchParams.set("search", invSearch);
-        if (invStatus !== "all") invUrl.searchParams.set("status", invStatus);
-        if (invMonth) invUrl.searchParams.set("month", invMonth);
-        if (invFrom) invUrl.searchParams.set("from", invFrom);
-        if (invTo) invUrl.searchParams.set("to", invTo);
-
-        promises.push(
-          fetch(invUrl.toString(), { cache: "no-store" })
-            .then((r) => r.json())
-            .then((d) => setInvoices(d.invoices ?? [])),
-          fetch("/api/billing/items", { cache: "no-store" })
-            .then((r) => r.json())
-            .then((d) => setSavedItems(d.items ?? [])),
-          fetch("/api/billing/payments", { cache: "no-store" })
-            .then((r) => r.json())
-            .then((d) => {
-              setPaymentsList(d.payments ?? []);
-              setPaymentLinksList(d.payment_links ?? []);
-            }),
-        );
+      await Promise.all([
+        fetchInvoices(),
+        fetchTabResources(tab, perms, true),
+      ]);
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      if (gen === accountGenRef.current) {
+        toast.error("Failed to load Billing & Payroll.");
       }
-
-      if (perms.includes("payroll.view")) {
-        promises.push(
-          fetch("/api/payroll/employees", { cache: "no-store" })
-            .then((r) => r.json())
-            .then((d) => setEmployees(d.employees ?? [])),
-          fetch("/api/payroll/salary-slips", { cache: "no-store" })
-            .then((r) => r.json())
-            .then((d) => setSlips(d.salary_slips ?? [])),
-        );
-      }
-
-      await Promise.all(promises);
-    } catch {
-      toast.error("Failed to load Billing & Payroll.");
     } finally {
-      setLoading(false);
+      if (gen === accountGenRef.current && !ac.signal.aborted) {
+        setLoading(false);
+      }
     }
-  }, [invSearch, invStatus, invMonth, invFrom, invTo]);
+  }, [invFrom, invTo, fetchInvoices, fetchTabResources, tab]);
 
   useEffect(() => {
+    accountGenRef.current += 1;
+    loadAbortRef.current?.abort();
+    tabAbortRef.current?.abort();
+    invoicesAbortRef.current?.abort();
+    loadedResourcesRef.current = {
+      items: false,
+      payments: false,
+      employees: false,
+      slips: false,
+    };
+    overviewPermsRef.current = [];
+    setPermissions([]);
+    setBranding(null);
+    setSettings(null);
+    setInvoices([]);
+    setSavedItems([]);
+    setPaymentsList([]);
+    setPaymentLinksList([]);
+    setEmployees([]);
+    setSlips([]);
     void loadAll();
-  }, [loadAll]);
+    return () => {
+      loadAbortRef.current?.abort();
+      tabAbortRef.current?.abort();
+      invoicesAbortRef.current?.abort();
+    };
+  }, [invFrom, invTo, accountId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (overviewPermsRef.current.length === 0) return;
+    void fetchInvoices();
+  }, [fetchInvoices]);
+
+  useEffect(() => {
+    if (overviewPermsRef.current.length === 0) return;
+    void fetchTabResources(tab, overviewPermsRef.current, false);
+  }, [tab, invoiceModalOpen, slipModalOpen, bulkModalOpen, fetchTabResources]);
+
+  useEffect(() => {
+    return () => {
+      invoicesAbortRef.current?.abort();
+    };
+  }, []);
 
   const filteredSlips = useMemo(() => {
     return slips.filter((s) => {

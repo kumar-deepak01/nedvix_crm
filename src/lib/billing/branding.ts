@@ -12,6 +12,7 @@ export async function resolveOrgBranding(
   accountName: string;
   defaultCurrency: string;
   timezone: string;
+  employeeNextSeq: number;
   settings: BillingSettings;
   snapshot: BrandingSnapshot;
 }> {
@@ -32,7 +33,9 @@ export async function resolveOrgBranding(
   const defaultCurrency = accountRes.data?.default_currency || "INR";
   const timezone = "Asia/Kolkata";
 
-  const raw = settingsRes.data as Partial<BillingSettings> | null;
+  const raw = settingsRes.data as
+    | (Partial<BillingSettings> & { employee_next_seq?: number | null })
+    | null;
   const settings: BillingSettings = {
     account_id: accountId,
     use_crm_branding: raw?.use_crm_branding ?? true,
@@ -90,6 +93,7 @@ export async function resolveOrgBranding(
     accountName,
     defaultCurrency: settings.default_currency || defaultCurrency,
     timezone,
+    employeeNextSeq: raw?.employee_next_seq ?? 101,
     settings,
     snapshot,
   };

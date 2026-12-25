@@ -121,31 +121,34 @@ export async function POST(request: Request) {
 
     const input = parsed.data;
 
-    if (input.contact_id) {
-      const { data: contactRow } = await adminDb
-        .from("contacts")
-        .select("id")
-        .eq("id", input.contact_id)
-        .eq("account_id", ctx.accountId)
-        .maybeSingle();
-      if (!contactRow) {
-        return NextResponse.json(
-          { error: "Contact not found in this organization" },
-          { status: 404 },
-        );
-      }
+    const [contactRes, existingRes] = await Promise.all([
+      input.contact_id
+        ? adminDb
+            .from("contacts")
+            .select("id")
+            .eq("id", input.contact_id)
+            .eq("account_id", ctx.accountId)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+      input.idempotency_key
+        ? adminDb
+            .from("billing_invoices")
+            .select("*, items:billing_invoice_items(*)")
+            .eq("account_id", ctx.accountId)
+            .eq("idempotency_key", input.idempotency_key)
+            .maybeSingle()
+        : Promise.resolve({ data: null }),
+    ]);
+
+    if (input.contact_id && !contactRes.data) {
+      return NextResponse.json(
+        { error: "Contact not found in this organization" },
+        { status: 404 },
+      );
     }
 
-    if (input.idempotency_key) {
-      const { data: existing } = await adminDb
-        .from("billing_invoices")
-        .select("*, items:billing_invoice_items(*)")
-        .eq("account_id", ctx.accountId)
-        .eq("idempotency_key", input.idempotency_key)
-        .maybeSingle();
-      if (existing) {
-        return NextResponse.json({ invoice: existing, deduplicated: true });
-      }
+    if (existingRes.data) {
+      return NextResponse.json({ invoice: existingRes.data, deduplicated: true });
     }
 
     // Server-side recalculation (never trust client totals)
@@ -156,6 +159,8 @@ export async function POST(request: Request) {
       gst_mode: input.gst_mode,
       apply_round_off: input.apply_round_off,
     });
+
+    const org = await resolveOrgBranding(adminDb, ctx.accountId);
 
     const { data: invoiceNumber, error: numErr } = await adminDb.rpc(
       "next_billing_document_number",
@@ -168,7 +173,6 @@ export async function POST(request: Request) {
       );
     }
 
-    const org = await resolveOrgBranding(adminDb, ctx.accountId);
     const brandingSnapshot = {
       ...org.snapshot,
       ...(input.branding_override ?? {}),

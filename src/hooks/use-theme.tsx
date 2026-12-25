@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 
@@ -47,6 +48,15 @@ interface ThemeContextValue {
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
+const noopSubscribe = () => () => {};
+function useIsClient() {
+  return useSyncExternalStore(
+    noopSubscribe,
+    () => true,
+    () => false,
+  );
+}
+
 function readInitialMode(): Mode {
   if (typeof window === "undefined") return DEFAULT_MODE;
   const fromAttr = document.documentElement.dataset.mode;
@@ -61,6 +71,7 @@ function readInitialMode(): Mode {
 }
 
 export function ThemeProvider({ children }: { children: ReactNode }) {
+  const isClient = useIsClient();
   const [theme, setThemeState] = useState<ThemeId>(DEFAULT_THEME);
   const [mode, setModeState] = useState<Mode>(readInitialMode);
 
@@ -119,7 +130,15 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   }, [mode]);
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, mode, setMode, toggleMode }}>
+    <ThemeContext.Provider
+      value={{
+        theme,
+        setTheme,
+        mode: isClient ? mode : DEFAULT_MODE,
+        setMode,
+        toggleMode,
+      }}
+    >
       {children}
     </ThemeContext.Provider>
   );

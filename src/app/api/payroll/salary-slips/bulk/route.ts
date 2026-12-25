@@ -9,7 +9,14 @@ import {
   billingErrorResponse,
   requireBillingPermission,
 } from "@/lib/billing/permissions";
-import { deliverSalarySlipViaWhatsApp } from "@/lib/billing/whatsapp-salary";
+import {
+  deliverSalarySlipViaWhatsApp,
+} from "@/lib/billing/whatsapp-salary";
+import type { PdfImageBytesCache } from "@/lib/billing/pdf";
+import {
+  requireWorkspaceWhatsAppToken,
+  type WorkspaceWhatsAppToken,
+} from "@/lib/whatsapp/require-token";
 import type { SalaryComponentItem } from "@/lib/billing/types";
 
 const bulkSchema = z.object({
@@ -58,19 +65,71 @@ export async function POST(request: Request) {
 
     // Keep just IDs pending. Bound rendering and upload memory even on a 200-slip run.
     const pending: string[] = [];
-    async function flushDeliveries() {
-      await Promise.all(pending.splice(0).map(slipId => deliverSalarySlipViaWhatsApp({
-        org, adminDb, accountId: ctx.accountId, slipId, actorUserId: ctx.userId,
-      })));
+    const imageBytesCache: PdfImageBytesCache = new Map();
+    let deliveryContextPromise: Promise<{
+      waCreds: WorkspaceWhatsAppToken | null;
+      templateMeta: { name: string; language: string; body_text: string } | null;
+    }> | null = null;
+
+    function getDeliveryContext() {
+      if (!deliveryContextPromise) {
+        const templateName =
+          org.settings.salary_slip_template_name?.trim() || null;
+        deliveryContextPromise = Promise.all([
+          requireWorkspaceWhatsAppToken(ctx.accountId, adminDb).catch(() => null),
+          templateName
+            ? adminDb
+                .from("message_templates")
+                .select("name, language, body_text")
+                .eq("account_id", ctx.accountId)
+                .eq("name", templateName)
+                .eq("status", "APPROVED")
+                .eq("header_type", "document")
+                .maybeSingle()
+                .then((r) => r.data ?? null, () => null)
+            : Promise.resolve(null),
+        ]).then(([waCreds, templateMeta]) => ({ waCreds, templateMeta }));
+      }
+      return deliveryContextPromise;
     }
 
+    async function flushDeliveries() {
+      const slipIds = pending.splice(0);
+      if (slipIds.length === 0) return;
+      const { waCreds, templateMeta } = await getDeliveryContext();
+      await Promise.all(
+        slipIds.map((slipId) =>
+          deliverSalarySlipViaWhatsApp({
+            org,
+            adminDb,
+            accountId: ctx.accountId,
+            slipId,
+            actorUserId: ctx.userId,
+            waCreds,
+            templateMeta,
+            imageBytesCache,
+          }),
+        ),
+      );
+    }
+
+    const uniqueEmployeeIds = Array.from(
+      new Set(input.entries.map((entry) => entry.employee_id)),
+    );
+    const { data: employeeRows, error: empErr } = await adminDb
+      .from("payroll_employees")
+      .select("*")
+      .eq("account_id", ctx.accountId)
+      .in("id", uniqueEmployeeIds);
+    if (empErr) {
+      return NextResponse.json({ error: empErr.message }, { status: 500 });
+    }
+    const employeeById = new Map(
+      (employeeRows ?? []).map((emp) => [emp.id as string, emp]),
+    );
+
     for (const entry of input.entries) {
-      const { data: emp } = await adminDb
-        .from("payroll_employees")
-        .select("*")
-        .eq("id", entry.employee_id)
-        .eq("account_id", ctx.accountId)
-        .maybeSingle();
+      const emp = employeeById.get(entry.employee_id);
 
       if (!emp) {
         results.push({

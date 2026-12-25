@@ -202,7 +202,7 @@ export function MessageThread({
   const tQuote = useTranslations("Inbox.replyQuote");
 
   const { user, canManageMembers } = useAuth();
-  const { getPresence, getRow, now } = usePresence();
+  const { getPresence, getRow, now } = usePresence(Boolean(conversation));
   const [loading, setLoading] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const scrollAnchorRef = useRef<{ scrollHeight: number; scrollTop: number } | null>(null);

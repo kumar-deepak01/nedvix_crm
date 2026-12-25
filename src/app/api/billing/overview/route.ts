@@ -9,9 +9,13 @@ import {
   resolveUserBillingPermissions,
 } from "@/lib/billing/permissions";
 import { isAccountActiveForBackground } from "@/lib/platform/lifecycle";
+import { appendServerTiming, isServerPerfEnabled } from "@/lib/performance/server-metrics";
 
 export async function GET(request: Request) {
+  const perfEnabled = isServerPerfEnabled();
+  const reqStartMs = perfEnabled ? performance.now() : 0;
   try {
+    const authStartMs = perfEnabled ? performance.now() : 0;
     const ctx = await getCurrentAccount();
     if (!(await isAccountActiveForBackground(ctx.accountId))) {
       throw new BillingPermissionError("Organization is restricted.", 403);
@@ -24,6 +28,8 @@ export async function GET(request: Request) {
       ctx.userId,
       ctx.role,
     );
+    const authMs = perfEnabled ? performance.now() - authStartMs : 0;
+    const handlerStartMs = perfEnabled ? performance.now() : 0;
 
     const canBilling = permissions.has("billing.view");
     const canPayroll = permissions.has("payroll.view");
@@ -39,7 +45,32 @@ export async function GET(request: Request) {
     const to = searchParams.get("to")?.trim() || "";
     const today = new Date().toISOString().slice(0, 10);
 
-    const org = await resolveOrgBranding(adminDb, ctx.accountId);
+    let invQuery = canBilling
+      ? adminDb
+          .from("billing_invoices")
+          .select("status, grand_total, amount_paid, balance_due, due_date, issue_date")
+          .eq("account_id", ctx.accountId)
+          .neq("status", "draft")
+          .neq("status", "cancelled")
+      : null;
+    if (invQuery && from) invQuery = invQuery.gte("issue_date", from);
+    if (invQuery && to) invQuery = invQuery.lte("issue_date", to);
+
+    let slipQuery = canPayroll
+      ? adminDb
+          .from("payroll_salary_slips")
+          .select("net_pay, status, issue_date")
+          .eq("account_id", ctx.accountId)
+          .in("status", ["issued", "paid"])
+      : null;
+    if (slipQuery && from) slipQuery = slipQuery.gte("issue_date", from);
+    if (slipQuery && to) slipQuery = slipQuery.lte("issue_date", to);
+
+    const [org, invoicesRes, slipsRes] = await Promise.all([
+      resolveOrgBranding(adminDb, ctx.accountId),
+      invQuery ? invQuery : Promise.resolve({ data: null }),
+      slipQuery ? slipQuery : Promise.resolve({ data: null }),
+    ]);
 
     let collected = 0;
     let paidInvoices = 0;
@@ -48,18 +79,7 @@ export async function GET(request: Request) {
     let overdueInvoices = 0;
 
     if (canBilling) {
-      let invQuery = adminDb
-        .from("billing_invoices")
-        .select("status, grand_total, amount_paid, balance_due, due_date, issue_date")
-        .eq("account_id", ctx.accountId)
-        .neq("status", "draft")
-        .neq("status", "cancelled");
-
-      if (from) invQuery = invQuery.gte("issue_date", from);
-      if (to) invQuery = invQuery.lte("issue_date", to);
-
-      const { data: invoices } = await invQuery;
-      for (const inv of invoices ?? []) {
+      for (const inv of invoicesRes.data ?? []) {
         const paid = Number(inv.amount_paid ?? 0);
         const bal = Number(inv.balance_due ?? 0);
         collected = roundMoney(collected + paid);
@@ -79,38 +99,19 @@ export async function GET(request: Request) {
     let issuedSalarySlips: number | null = null;
 
     if (canPayroll) {
-      let slipQuery = adminDb
-        .from("payroll_salary_slips")
-        .select("net_pay, status, issue_date")
-        .eq("account_id", ctx.accountId)
-        .in("status", ["issued", "paid"]);
-
-      if (from) slipQuery = slipQuery.gte("issue_date", from);
-      if (to) slipQuery = slipQuery.lte("issue_date", to);
-
-      const { data: slips } = await slipQuery;
       netPayroll = 0;
       issuedSalarySlips = 0;
-      for (const s of slips ?? []) {
+      for (const s of slipsRes.data ?? []) {
         netPayroll = roundMoney(netPayroll + Number(s.net_pay ?? 0));
         issuedSalarySlips += 1;
       }
     }
 
-    let nextEmployeeCode: string | null = null;
-    if (canPayroll) {
-      const { data: seqRow } = await adminDb
-        .from("billing_settings")
-        .select("employee_next_seq")
-        .eq("account_id", ctx.accountId)
-        .maybeSingle();
-      nextEmployeeCode = formatOrgEmployeeCode(
-        org.accountName,
-        seqRow?.employee_next_seq ?? 101,
-      );
-    }
+    const nextEmployeeCode = canPayroll
+      ? formatOrgEmployeeCode(org.accountName, org.employeeNextSeq)
+      : null;
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       account_name: org.accountName,
       default_currency: org.defaultCurrency,
       timezone: org.timezone,
@@ -128,6 +129,14 @@ export async function GET(request: Request) {
         issued_salary_slips: issuedSalarySlips,
       },
     });
+    if (perfEnabled) {
+      appendServerTiming(res.headers, [
+        { name: "auth", durMs: authMs },
+        { name: "handler", durMs: performance.now() - handlerStartMs },
+        { name: "total", durMs: performance.now() - reqStartMs },
+      ]);
+    }
+    return res;
   } catch (err) {
     return billingErrorResponse(err);
   }

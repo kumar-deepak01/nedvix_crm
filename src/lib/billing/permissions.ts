@@ -64,18 +64,14 @@ export async function requireBillingPermission(
   permissions: Set<BillingPermission>;
 }> {
   const ctx = await getCurrentAccount();
-  const active = await isAccountActiveForBackground(ctx.accountId);
+  const adminDb = supabaseAdmin();
+  const [active, permissions] = await Promise.all([
+    isAccountActiveForBackground(ctx.accountId),
+    resolveUserBillingPermissions(adminDb, ctx.accountId, ctx.userId, ctx.role),
+  ]);
   if (!active) {
     throw new BillingPermissionError("Organization is suspended or archived.", 403);
   }
-
-  const adminDb = supabaseAdmin();
-  const permissions = await resolveUserBillingPermissions(
-    adminDb,
-    ctx.accountId,
-    ctx.userId,
-    ctx.role,
-  );
 
   if (!permissions.has(permission)) {
     throw new BillingPermissionError(

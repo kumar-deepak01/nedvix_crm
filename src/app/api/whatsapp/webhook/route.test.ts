@@ -325,6 +325,9 @@ vi.mock('@/lib/whatsapp/message-status-sync', () => ({
 }))
 
 import { POST } from './route'
+import * as encryption from '@/lib/whatsapp/encryption'
+import * as broadcastWebhook from '@/lib/whatsapp/broadcast-recipient-webhook'
+import * as salaryWebhook from '@/lib/billing/whatsapp-salary'
 import { getMediaUrl, downloadMedia } from '@/lib/whatsapp/meta-api'
 import { findExistingContact } from '@/lib/contacts/dedupe'
 import { handleTemplateWebhookChange } from '@/lib/whatsapp/template-webhook'
@@ -1323,5 +1326,584 @@ describe('inbound webhook: instant WhatsApp auto read receipts', () => {
     expect(h.dispatchInboundToFlows).toHaveBeenCalledTimes(1)
     expect(h.dispatchWebhookEvent).toHaveBeenCalledTimes(1)
     warn.mockRestore()
+  })
+})
+
+describe('inbound webhook: bounded multi-customer concurrency', () => {
+  async function runRawWebhook(body: Record<string, unknown>) {
+    const res = await POST(signedPost(JSON.stringify(body)))
+    const callbacks = h.state.afterCallbacks.splice(0)
+    await Promise.all(callbacks.map((cb) => cb()))
+    return res
+  }
+
+  it('processes 3 independent customers concurrently within after() while capping concurrency at 3', async () => {
+    let inFlight = 0
+    let maxInFlight = 0
+    const processedIds: string[] = []
+
+    h.dispatchInboundToAiReply.mockImplementation(
+      async (args: { inboundMessageId?: string }) => {
+        inFlight += 1
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        await new Promise((r) => setTimeout(r, 40))
+        processedIds.push(args.inboundMessageId ?? '')
+        inFlight -= 1
+      },
+    )
+
+    await runRawWebhook({
+      entry: [
+        {
+          id: 'waba-1',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { phone_number_id: 'pn-1' },
+                contacts: [
+                  { wa_id: '919876543211', profile: { name: 'Cust 1' } },
+                  { wa_id: '919876543212', profile: { name: 'Cust 2' } },
+                  { wa_id: '919876543213', profile: { name: 'Cust 3' } },
+                  { wa_id: '919876543214', profile: { name: 'Cust 4' } },
+                ],
+                messages: [
+                  { id: 'wamid.C1', from: '919876543211', timestamp: '1700000001', type: 'text', text: { body: 'hi 1' } },
+                  { id: 'wamid.C2', from: '919876543212', timestamp: '1700000002', type: 'text', text: { body: 'hi 2' } },
+                  { id: 'wamid.C3', from: '919876543213', timestamp: '1700000003', type: 'text', text: { body: 'hi 3' } },
+                  { id: 'wamid.C4', from: '919876543214', timestamp: '1700000004', type: 'text', text: { body: 'hi 4' } },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(maxInFlight).toBe(3)
+    expect(processedIds.sort()).toEqual(['wamid.C1', 'wamid.C2', 'wamid.C3', 'wamid.C4'])
+  })
+
+  it('keeps same-customer messages strictly sequential across multiple entries and changes', async () => {
+    const events: string[] = []
+    h.dispatchInboundToAiReply.mockImplementation(
+      async (args: { inboundMessageId?: string }) => {
+        events.push(`start:${args.inboundMessageId}`)
+        await new Promise((r) => setTimeout(r, args.inboundMessageId === 'wamid.SAME1' ? 35 : 5))
+        events.push(`end:${args.inboundMessageId}`)
+      },
+    )
+
+    await runRawWebhook({
+      entry: [
+        {
+          id: 'waba-1',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { phone_number_id: 'pn-1' },
+                contacts: [{ wa_id: '919876543210', profile: { name: 'Same Cust' } }],
+                messages: [
+                  { id: 'wamid.SAME1', from: '919876543210', timestamp: '1700000001', type: 'text', text: { body: 'first' } },
+                ],
+              },
+            },
+          ],
+        },
+        {
+          id: 'waba-1',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { phone_number_id: 'pn-1' },
+                contacts: [{ wa_id: '919876543210', profile: { name: 'Same Cust' } }],
+                messages: [
+                  { id: 'wamid.SAME2', from: '919876543210', timestamp: '1700000002', type: 'text', text: { body: 'second' } },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(events).toEqual([
+      'start:wamid.SAME1',
+      'end:wamid.SAME1',
+      'start:wamid.SAME2',
+      'end:wamid.SAME2',
+    ])
+  })
+
+  it('isolates one failing customer without blocking other customers or concurrent webhook invocations', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const completed: string[] = []
+
+    h.dispatchInboundToAiReply.mockImplementation(
+      async (args: { inboundMessageId?: string }) => {
+        if (args.inboundMessageId === 'wamid.FAIL2') {
+          throw new Error('simulated AI dispatch crash')
+        }
+        await new Promise((r) => setTimeout(r, 15))
+        completed.push(args.inboundMessageId ?? '')
+      },
+    )
+
+    const payload = {
+      entry: [
+        {
+          id: 'waba-1',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { phone_number_id: 'pn-1' },
+                contacts: [
+                  { wa_id: '919876543221', profile: { name: 'OK 1' } },
+                  { wa_id: '919876543222', profile: { name: 'Fail 2' } },
+                  { wa_id: '919876543223', profile: { name: 'OK 3' } },
+                ],
+                messages: [
+                  { id: 'wamid.OK1', from: '919876543221', timestamp: '1700000001', type: 'text', text: { body: 'ok 1' } },
+                  { id: 'wamid.FAIL2', from: '919876543222', timestamp: '1700000002', type: 'text', text: { body: 'boom' } },
+                  { id: 'wamid.OK3', from: '919876543223', timestamp: '1700000003', type: 'text', text: { body: 'ok 3' } },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    }
+
+    await Promise.all([runRawWebhook(payload), runRawWebhook(payload)])
+
+    expect(completed.filter((id) => id === 'wamid.OK1')).toHaveLength(2)
+    expect(completed.filter((id) => id === 'wamid.OK3')).toHaveLength(2)
+    errSpy.mockRestore()
+  })
+
+  it('processes voice notes for multiple customers under bounded concurrency without mixing audio payloads', async () => {
+    const audioSeen: Array<{ messageId?: string; mediaId?: string }> = []
+    h.dispatchInboundToAiReply.mockImplementation(
+      async (args: {
+        inboundMessageId?: string
+        inboundAudio?: { mediaId: string }
+      }) => {
+        await new Promise((r) => setTimeout(r, 15))
+        audioSeen.push({
+          messageId: args.inboundMessageId,
+          mediaId: args.inboundAudio?.mediaId,
+        })
+      },
+    )
+
+    await runRawWebhook({
+      entry: [
+        {
+          id: 'waba-1',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { phone_number_id: 'pn-1' },
+                contacts: [
+                  { wa_id: '919876543231', profile: { name: 'Voice 1' } },
+                  { wa_id: '919876543232', profile: { name: 'Voice 2' } },
+                ],
+                messages: [
+                  { id: 'wamid.V1', from: '919876543231', timestamp: '1700000001', type: 'audio', audio: { id: 'media-1', mime_type: 'audio/ogg' } },
+                  { id: 'wamid.V2', from: '919876543232', timestamp: '1700000002', type: 'audio', audio: { id: 'media-2', mime_type: 'audio/ogg' } },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(audioSeen).toEqual(
+      expect.arrayContaining([
+        { messageId: 'wamid.V1', mediaId: 'media-1' },
+        { messageId: 'wamid.V2', mediaId: 'media-2' },
+      ]),
+    )
+  })
+
+  it('preserves relative order between inbound messages and status updates across change boundaries', async () => {
+    const order: string[] = []
+    h.dispatchInboundToAiReply.mockImplementation(async (args: { inboundMessageId?: string }) => {
+      await new Promise((r) => setTimeout(r, 20))
+      order.push(`inbound:${args.inboundMessageId}`)
+    })
+    h.applyMessageStatus.mockImplementation(async (_db: unknown, _acc: string, s: { wamid: string }) => {
+      order.push(`status:${s.wamid}`)
+      return []
+    })
+
+    await runRawWebhook({
+      entry: [
+        {
+          id: 'waba-1',
+          changes: [
+            {
+              field: 'messages',
+              value: {
+                metadata: { phone_number_id: 'pn-1' },
+                contacts: [{ wa_id: '919876543241', profile: { name: 'Ord 1' } }],
+                messages: [
+                  { id: 'wamid.ORD1', from: '919876543241', timestamp: '1700000001', type: 'text', text: { body: 'first' } },
+                ],
+              },
+            },
+            {
+              field: 'messages',
+              value: {
+                metadata: { phone_number_id: 'pn-1' },
+                statuses: [
+                  { id: 'wamid.ST1', status: 'delivered', timestamp: '1700000002', recipient_id: '919876543241' },
+                ],
+              },
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(order).toEqual(['inbound:wamid.ORD1', 'status:wamid.ST1'])
+  })
+
+  it('handles duplicate webhook deliveries across concurrent POST requests idempotently', async () => {
+    const req1 = inboundRequest({ ...TEXT_MESSAGE, id: 'wamid.DUP_CONC' })
+    const req2 = inboundRequest({ ...TEXT_MESSAGE, id: 'wamid.DUP_CONC' })
+    const [res1, res2] = await Promise.all([POST(req1), POST(req2)])
+    expect((res1 as unknown as { init?: { status?: number } }).init?.status).toBe(200)
+    expect((res2 as unknown as { init?: { status?: number } }).init?.status).toBe(200)
+
+    const [cb1, cb2] = h.state.afterCallbacks.splice(0)
+    // First delivery wins the unique-index insert; second sees conflict ([])
+    h.state.messageUpsertResult = [{ id: 'msg-1' }]
+    await cb1()
+    h.state.messageUpsertResult = []
+    await cb2()
+
+    expect(h.dispatchInboundToAiReply).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('status webhook: Phase 3B.5 parallel mirrors & mixed-change optimization', () => {
+  it('reuses a single whatsapp_config lookup and preserves status-before-inbound order in a mixed change', async () => {
+    const timeline: string[] = []
+    h.applyMessageStatus.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 25))
+      timeline.push('status_done')
+      return [{ id: 'm1', conversation_id: 'conv-1' }]
+    })
+    h.dispatchInboundToAiReply.mockImplementation(async () => {
+      timeline.push('inbound_ai_started')
+    })
+
+    const res = await POST(
+      signedPost(
+        JSON.stringify({
+          entry: [
+            {
+              id: 'waba-1',
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    metadata: { phone_number_id: 'pn-1' },
+                    statuses: [
+                      {
+                        id: 'wamid.MIXED_ST',
+                        status: 'delivered',
+                        timestamp: '1700000100',
+                        recipient_id: '919876543251',
+                      },
+                    ],
+                    contacts: [{ wa_id: '919876543252', profile: { name: 'Mixed' } }],
+                    messages: [
+                      {
+                        id: 'wamid.MIXED_IN',
+                        from: '919876543252',
+                        timestamp: '1700000101',
+                        type: 'text',
+                        text: { body: 'Hello' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    )
+    expect((res as unknown as { init?: { status?: number } }).init?.status).toBe(200)
+    const cbs = h.state.afterCallbacks.splice(0)
+    await Promise.all(cbs.map((cb) => cb()))
+
+    // Single whatsapp_config lookup served both statuses and inbound messages
+    expect(h.state.whatsappConfigLookups).toHaveLength(1)
+    // Status updates finish BEFORE inbound AI starts (preserves broadcast reply attribution)
+    expect(timeline).toEqual(['status_done', 'inbound_ai_started'])
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'acc-1',
+      'message.status_updated',
+      expect.objectContaining({ whatsapp_message_id: 'wamid.MIXED_ST', status: 'delivered' }),
+    )
+  })
+
+  it('runs message, broadcast, and payroll status updates in parallel and isolates payroll failures', async () => {
+    h.applyMessageStatus.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 35))
+      return [{ id: 'm1', conversation_id: 'conv-1' }]
+    })
+    const broadcastSpy = vi
+      .spyOn(broadcastWebhook, 'applyBroadcastRecipientStatus')
+      .mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 35))
+        return 'updated'
+      })
+    const payrollSpy = vi
+      .spyOn(salaryWebhook, 'applyPayrollWhatsAppStatus')
+      .mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 35))
+        throw new Error('simulated payroll status DB failure')
+      })
+
+    const start = performance.now()
+    await runStatusWebhook({
+      id: 'wamid.PAR1',
+      status: 'read',
+      timestamp: '1700000200',
+      recipient_id: '15551230000',
+    })
+    const elapsedMs = performance.now() - start
+
+    expect(h.applyMessageStatus).toHaveBeenCalledTimes(1)
+    expect(broadcastSpy).toHaveBeenCalledTimes(1)
+    expect(payrollSpy).toHaveBeenCalledTimes(1)
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'acc-1',
+      'message.status_updated',
+      expect.objectContaining({ whatsapp_message_id: 'wamid.PAR1', status: 'read' }),
+    )
+    // Parallel execution finishes well under 3 * 35ms = 105ms
+    expect(elapsedMs).toBeLessThan(95)
+
+    broadcastSpy.mockRestore()
+    payrollSpy.mockRestore()
+  })
+
+  it('processes statuses sequentially and isolates per-status failures without discarding subsequent statuses', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const processed: string[] = []
+
+    h.applyMessageStatus.mockImplementation(
+      async (_db: unknown, _acc: string, incoming: { wamid: string; status: string }) => {
+        processed.push(`${incoming.wamid}:${incoming.status}`)
+        if (incoming.wamid === 'wamid.S1' && incoming.status === 'sent') {
+          return [{ id: 'm1', conversation_id: 'conv-1' }]
+        }
+        return []
+      },
+    )
+    h.dispatchWebhookEvent.mockRejectedValueOnce(new Error('webhook subscriber timeout'))
+
+    const res = await POST(
+      signedPost(
+        JSON.stringify({
+          entry: [
+            {
+              id: 'waba-1',
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    metadata: { phone_number_id: 'pn-1' },
+                    statuses: [
+                      { id: 'wamid.S1', status: 'sent', timestamp: '1700000001', recipient_id: '1' },
+                      { id: 'wamid.S2', status: 'sent', timestamp: '1700000002', recipient_id: '2' },
+                      { id: 'wamid.S1', status: 'delivered', timestamp: '1700000003', recipient_id: '1' },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    )
+    expect((res as unknown as { init?: { status?: number } }).init?.status).toBe(200)
+    const cbs = h.state.afterCallbacks.splice(0)
+    await Promise.all(cbs.map((cb) => cb()))
+
+    expect(processed).toEqual([
+      'wamid.S1:sent',
+      'wamid.S2:sent',
+      'wamid.S1:delivered',
+    ])
+    errSpy.mockRestore()
+  })
+
+  it('awaits all started status operations even when inbound credential decryption throws', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const decryptSpy = vi.spyOn(encryption, 'decrypt').mockImplementation(() => {
+      throw new Error('corrupted ciphertext')
+    })
+
+    let statusCompleted = false
+    h.applyMessageStatus.mockImplementation(async () => {
+      await new Promise((r) => setTimeout(r, 30))
+      statusCompleted = true
+      return [{ id: 'm1', conversation_id: 'conv-1' }]
+    })
+
+    const res = await POST(
+      signedPost(
+        JSON.stringify({
+          entry: [
+            {
+              id: 'waba-1',
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    metadata: { phone_number_id: 'pn-1' },
+                    statuses: [
+                      {
+                        id: 'wamid.DEC_FAIL_ST',
+                        status: 'delivered',
+                        timestamp: '1700000300',
+                        recipient_id: '919876543261',
+                      },
+                    ],
+                    contacts: [{ wa_id: '919876543262', profile: { name: 'DecFail' } }],
+                    messages: [
+                      {
+                        id: 'wamid.DEC_FAIL_IN',
+                        from: '919876543262',
+                        timestamp: '1700000301',
+                        type: 'text',
+                        text: { body: 'Hello' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    )
+    expect((res as unknown as { init?: { status?: number } }).init?.status).toBe(200)
+    const cbs = h.state.afterCallbacks.splice(0)
+    await Promise.all(cbs.map((cb) => cb()))
+
+    expect(statusCompleted).toBe(true)
+    expect(h.dispatchWebhookEvent).toHaveBeenCalledWith(
+      expect.anything(),
+      'acc-1',
+      'message.status_updated',
+      expect.objectContaining({ whatsapp_message_id: 'wamid.DEC_FAIL_ST' }),
+    )
+    expect(h.dispatchInboundToAiReply).not.toHaveBeenCalled()
+
+    decryptSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('awaits sibling status mirrors even when applyMessageStatus throws an unexpected exception', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    h.applyMessageStatus.mockRejectedValue(new Error('unexpected transport throw'))
+
+    let broadcastFinished = false
+    let payrollFinished = false
+    const broadcastSpy = vi
+      .spyOn(broadcastWebhook, 'applyBroadcastRecipientStatus')
+      .mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 25))
+        broadcastFinished = true
+        return 'updated'
+      })
+    const payrollSpy = vi
+      .spyOn(salaryWebhook, 'applyPayrollWhatsAppStatus')
+      .mockImplementation(async () => {
+        await new Promise((r) => setTimeout(r, 25))
+        payrollFinished = true
+        return true
+      })
+
+    await runStatusWebhook({
+      id: 'wamid.ALLSETTLED1',
+      status: 'delivered',
+      timestamp: '1700000400',
+      recipient_id: '15551230000',
+    })
+
+    expect(broadcastFinished).toBe(true)
+    expect(payrollFinished).toBe(true)
+
+    broadcastSpy.mockRestore()
+    payrollSpy.mockRestore()
+    errSpy.mockRestore()
+  })
+
+  it('does not reuse whatsapp_config across separate change blocks', async () => {
+    const res = await POST(
+      signedPost(
+        JSON.stringify({
+          entry: [
+            {
+              id: 'waba-1',
+              changes: [
+                {
+                  field: 'messages',
+                  value: {
+                    metadata: { phone_number_id: 'pn-1' },
+                    contacts: [{ wa_id: '919876543271', profile: { name: 'C1' } }],
+                    messages: [
+                      {
+                        id: 'wamid.CHG1',
+                        from: '919876543271',
+                        timestamp: '1700000501',
+                        type: 'text',
+                        text: { body: 'c1' },
+                      },
+                    ],
+                  },
+                },
+                {
+                  field: 'messages',
+                  value: {
+                    metadata: { phone_number_id: 'pn-1' },
+                    contacts: [{ wa_id: '919876543272', profile: { name: 'C2' } }],
+                    messages: [
+                      {
+                        id: 'wamid.CHG2',
+                        from: '919876543272',
+                        timestamp: '1700000502',
+                        type: 'text',
+                        text: { body: 'c2' },
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        }),
+      ),
+    )
+    expect((res as unknown as { init?: { status?: number } }).init?.status).toBe(200)
+    const cbs = h.state.afterCallbacks.splice(0)
+    await Promise.all(cbs.map((cb) => cb()))
+
+    expect(h.state.whatsappConfigLookups).toHaveLength(2)
   })
 })

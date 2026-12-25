@@ -4,7 +4,17 @@ import { useEffect, useRef } from "react";
 
 import { createClient } from "@/lib/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
-import { HEARTBEAT_MS, IDLE_AFTER_MS, type StoredPresence } from "@/lib/presence";
+import {
+  beginRpcTrace,
+  classifyRpcErrorOutcome,
+  endRpcTrace,
+} from "@/lib/performance/client-metrics";
+import {
+  createPresenceHeartbeatController,
+  HEARTBEAT_MS,
+  IDLE_AFTER_MS,
+  type StoredPresence,
+} from "@/lib/presence";
 
 /**
  * PresenceHeartbeat — headless. Mount ONCE per signed-in dashboard tab
@@ -34,8 +44,6 @@ export function PresenceHeartbeat() {
     if (!accountId) return;
 
     const supabase = createClient();
-    let cancelled = false;
-    let lastBeatAt = 0;
     lastActivityRef.current = Date.now();
 
     const markActive = () => {
@@ -48,23 +56,36 @@ export function PresenceHeartbeat() {
       return "online";
     };
 
-    const beat = async () => {
-      if (cancelled) return;
-      // Coalesce bursts: a tab refocus fires visibilitychange AND focus
-      // together, so skip a beat within 1s of the last to avoid two RPCs
-      // in the same frame. The 30s interval is never affected.
-      const t = Date.now();
-      if (t - lastBeatAt < 1_000) return;
-      lastBeatAt = t;
-      const { error } = await supabase.rpc("touch_presence", {
-        p_status: currentStatus(),
-      });
-      if (error && !cancelled) {
+    const controller = createPresenceHeartbeatController({
+      getStatus: currentStatus,
+      sendBeat: async (status, signal) => {
+        const trace = beginRpcTrace("touch_presence");
+        try {
+          const query = supabase.rpc("touch_presence", { p_status: status });
+          const res = await (typeof query.abortSignal === "function"
+            ? query.abortSignal(signal)
+            : query);
+          if (res.error) {
+            endRpcTrace(trace, {
+              outcome: classifyRpcErrorOutcome(res.error, { signal }),
+            });
+          } else {
+            endRpcTrace(trace, { outcome: "ok" });
+          }
+          return res;
+        } catch (err) {
+          endRpcTrace(trace, {
+            outcome: classifyRpcErrorOutcome(err, { signal }),
+          });
+          throw err;
+        }
+      },
+      onError: (message) => {
         // Non-fatal: presence is best-effort. Log once per failure so a
         // misconfigured RPC is visible without spamming.
-        console.error("[PresenceHeartbeat] touch_presence failed:", error.message);
-      }
-    };
+        console.error("[PresenceHeartbeat] touch_presence failed:", message);
+      },
+    });
 
     // Activity listeners. `passive` so we never block scroll/input.
     const activityEvents: (keyof DocumentEventMap)[] = [
@@ -78,20 +99,20 @@ export function PresenceHeartbeat() {
     );
 
     // Returning to the tab should beat immediately so a member flips
-    // back to online without a 30s wait. The debounce in beat() absorbs
-    // the visibilitychange + focus double-fire.
+    // back to online without a 30s wait. The single-flight guard and
+    // 1s coalesce window in controller.beat() absorb double-fires.
     const onReturn = () => {
       if (!document.hidden) markActive();
-      void beat();
+      void controller.beat();
     };
     document.addEventListener("visibilitychange", onReturn);
     window.addEventListener("focus", onReturn);
 
-    void beat();
-    const interval = setInterval(() => void beat(), HEARTBEAT_MS);
+    void controller.beat();
+    const interval = setInterval(() => void controller.beat(), HEARTBEAT_MS);
 
     return () => {
-      cancelled = true;
+      controller.dispose();
       clearInterval(interval);
       activityEvents.forEach((e) =>
         document.removeEventListener(e, markActive),

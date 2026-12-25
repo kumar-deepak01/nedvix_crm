@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { supabaseAdmin } from './admin-client'
 import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
+import type { CrmModuleId } from '@/lib/platform/modules'
 import { loadAiConfig } from './config'
 import { buildConversationContext } from './context'
 import { retrieveKnowledge } from './knowledge'
@@ -49,6 +50,12 @@ interface DispatchArgs {
   preloadedContact?: { id: string; phone: string | null; wa_user_id: string | null }
   inboundAudio?: InboundAudioPayload
   perf?: PerfTracker
+  /** Request-scoped account lifecycle & locked-modules snapshot bound to accountId. */
+  preloadedAccess?: {
+    accountId: string
+    active: boolean
+    lockedModules: ReadonlySet<CrmModuleId>
+  }
 }
 
 /**
@@ -126,6 +133,7 @@ export async function dispatchInboundToAiReply(
     preloadedContact,
     inboundAudio,
     perf,
+    preloadedAccess,
   } = args
 
   const correlationId = inboundMessageId ?? randomUUID().slice(0, 8)
@@ -141,7 +149,13 @@ export async function dispatchInboundToAiReply(
       await (perf
         ? perf.measure('ai.eligibility_and_context', () =>
             Promise.all([
-              isAccountModuleEnabled(accountId, 'agents'),
+              preloadedAccess !== undefined &&
+              preloadedAccess.accountId === accountId
+                ? Promise.resolve(
+                    preloadedAccess.active &&
+                      !preloadedAccess.lockedModules.has('agents'),
+                  )
+                : isAccountModuleEnabled(accountId, 'agents'),
               preloadedConfig !== undefined
                 ? Promise.resolve(preloadedConfig)
                 : loadAiConfig(db, accountId),
@@ -169,7 +183,13 @@ export async function dispatchInboundToAiReply(
             ]),
           )
         : Promise.all([
-            isAccountModuleEnabled(accountId, 'agents'),
+            preloadedAccess !== undefined &&
+            preloadedAccess.accountId === accountId
+              ? Promise.resolve(
+                  preloadedAccess.active &&
+                    !preloadedAccess.lockedModules.has('agents'),
+                )
+              : isAccountModuleEnabled(accountId, 'agents'),
             preloadedConfig !== undefined
               ? Promise.resolve(preloadedConfig)
               : loadAiConfig(db, accountId),
@@ -316,19 +336,26 @@ export async function dispatchInboundToAiReply(
 
     const audioPromise = inboundAudio
       ? (perf
-          ? perf.measure('ai.audio_fetch', () =>
-              fetchInboundAudioInMemory({
-                mediaId: inboundAudio.mediaId,
-                mimeType: inboundAudio.mimeType,
-                mediaUrl: inboundAudio.mediaUrl,
-                accessToken: waCreds.accessToken,
-              }),
+          ? perf.measure(
+              'ai.audio_fetch',
+              () =>
+                fetchInboundAudioInMemory({
+                  mediaId: inboundAudio.mediaId,
+                  mimeType: inboundAudio.mimeType,
+                  mediaUrl: inboundAudio.mediaUrl,
+                  accessToken: waCreds.accessToken,
+                  preloadedBuffer: inboundAudio.preloadedBuffer,
+                  preloadedMimeType: inboundAudio.preloadedMimeType,
+                }),
+              { reusedBuffer: Boolean(inboundAudio.preloadedBuffer) },
             )
           : fetchInboundAudioInMemory({
               mediaId: inboundAudio.mediaId,
               mimeType: inboundAudio.mimeType,
               mediaUrl: inboundAudio.mediaUrl,
               accessToken: waCreds.accessToken,
+              preloadedBuffer: inboundAudio.preloadedBuffer,
+              preloadedMimeType: inboundAudio.preloadedMimeType,
             }))
       : Promise.resolve(undefined)
 
@@ -436,13 +463,14 @@ export async function dispatchInboundToAiReply(
     // another inbound just took the last slot, `claimed` is false and we
     // skip the send. (We consume a slot slightly before the send lands —
     // fail-safe: under-reply rather than over-reply.)
-    const { data: claimed, error: claimErr } = await db.rpc(
-      'claim_ai_reply_slot',
-      {
+    const claimCall = async () =>
+      await db.rpc('claim_ai_reply_slot', {
         conversation_id: conversationId,
         max_replies: config.autoReplyMaxPerConversation,
-      },
-    )
+      })
+    const { data: claimed, error: claimErr } = await (perf
+      ? perf.measure('ai.claim_reply_slot', claimCall)
+      : claimCall())
     if (claimErr) {
       // A real error here (vs. losing the cap race) is almost always a
       // deploy issue — e.g. `claim_ai_reply_slot` not EXECUTE-able by the

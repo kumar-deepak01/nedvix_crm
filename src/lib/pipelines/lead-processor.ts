@@ -37,6 +37,7 @@ import { resolveLeadNotificationRecipients, sendLeadNotification } from './notif
 import { processLeadLifecycleEvent } from './event-hooks'
 import { enqueueAiClassificationWindow } from './ai-classifier'
 import { isAccountModuleEnabled } from '@/lib/platform/entitlements'
+import type { CrmModuleId } from '@/lib/platform/modules'
 
 export interface InboundLeadEventArgs {
   admin: SupabaseClient
@@ -48,16 +49,25 @@ export interface InboundLeadEventArgs {
   whatsappMessageId: string
   messageText: string
   receivedAt: string
+  preloadedAccess?: {
+    accountId: string
+    active: boolean
+    lockedModules: ReadonlySet<CrmModuleId>
+  }
 }
 
 export async function processInboundLeadIntelligence(
   args: InboundLeadEventArgs,
 ): Promise<{ status: 'disabled' | 'duplicate' | 'skipped' | 'processed' | 'failed'; dealId?: string }> {
-  const { admin, accountId } = args
+  const { admin, accountId, preloadedAccess } = args
   let eventId: string | null = null
 
   try {
-    if (!(await isAccountModuleEnabled(accountId, 'pipelines'))) {
+    const pipelinesEnabled =
+      preloadedAccess !== undefined && preloadedAccess.accountId === accountId
+        ? preloadedAccess.active && !preloadedAccess.lockedModules.has('pipelines')
+        : await isAccountModuleEnabled(accountId, 'pipelines')
+    if (!pipelinesEnabled) {
       return { status: 'disabled' }
     }
     // 1. Check organization settings — when disabled, leave CRM behavior unchanged

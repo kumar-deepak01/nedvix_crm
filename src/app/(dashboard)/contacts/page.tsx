@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { createClient } from '@/lib/supabase/client';
+import { notifyUnreadResync } from '@/hooks/use-total-unread';
 import { toast } from 'sonner';
 import type { Contact, Tag, ContactTag } from '@/types';
 import { Button } from '@/components/ui/button';
@@ -81,7 +82,23 @@ export default function ContactsPage() {
   const [contacts, setContacts] = useState<ContactWithTags[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [page, setPage] = useState(0);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch((prev) => {
+        if (prev !== search) {
+          // Reset pagination when the debounced query actually changes so
+          // page N from a prior result set does not persist, without firing
+          // an immediate extra fetch before the debounce settles.
+          setPage(0);
+        }
+        return search;
+      });
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [search]);
   const [totalCount, setTotalCount] = useState(0);
   const [assignedAgentByContact, setAssignedAgentByContact] = useState<Record<string, string>>({});
   // Tag filter — contacts shown must have ANY of these tags (OR).
@@ -137,7 +154,7 @@ export default function ContactsPage() {
 
     const from = page * PAGE_SIZE;
     const to = from + PAGE_SIZE - 1;
-    const term = search.trim();
+    const term = debouncedSearch.trim();
 
     let contactRows: Contact[];
     let count: number;
@@ -249,7 +266,7 @@ export default function ContactsPage() {
 
     setContacts(enriched);
     setLoading(false);
-  }, [supabase, page, search, selectedTagIds, tagsMap, t]);
+  }, [supabase, page, debouncedSearch, selectedTagIds, tagsMap, t]);
 
   // Load-once-on-mount-ish data fetches. Each setter inside runs
   // inside an async promise completion (Supabase await), not
@@ -304,6 +321,7 @@ export default function ContactsPage() {
       toast.error(t('toastFailedDelete'));
     } else {
       toast.success(t('toastDeleted'));
+      notifyUnreadResync();
       fetchContacts();
     }
 
@@ -349,6 +367,7 @@ export default function ContactsPage() {
     } else {
       toast.success(t('toastBulkDeleted', { count: ids.length }));
       setSelected(new Set());
+      notifyUnreadResync();
       fetchContacts();
     }
 
@@ -433,9 +452,6 @@ export default function ContactsPage() {
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
-                // Reset pagination when the query changes — the result
-                // set shrinks/grows, page N may no longer be valid.
-                setPage(0);
               }}
               placeholder={t('searchPlaceholder')}
               className="pl-8 bg-card border-border text-foreground placeholder:text-muted-foreground"

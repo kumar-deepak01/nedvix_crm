@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
+import dynamic from "next/dynamic";
 import { createClient } from "@/lib/supabase/client";
 import type {
   Pipeline,
@@ -13,10 +14,22 @@ import type {
 import { PipelineBoard } from "@/components/pipelines/pipeline-board";
 import { PipelineSettings } from "@/components/pipelines/pipeline-settings";
 import { DealForm } from "@/components/pipelines/deal-form";
-import {
-  PipelineAnalytics,
-  type PipelineAnalyticsData,
-} from "@/components/pipelines/pipeline-analytics";
+import type { PipelineAnalyticsData } from "@/components/pipelines/pipeline-analytics";
+
+const PipelineAnalytics = dynamic(
+  () =>
+    import("@/components/pipelines/pipeline-analytics").then(
+      (m) => m.PipelineAnalytics,
+    ),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-64 items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground">
+        Loading analytics...
+      </div>
+    ),
+  },
+);
 import { PipelineListView } from "@/components/pipelines/pipeline-list-view";
 import { LeadInsightsDrawer } from "@/components/pipelines/lead-insights-drawer";
 import { LeadIntelligenceSettingsDialog } from "@/components/pipelines/lead-intelligence-settings-dialog";
@@ -122,6 +135,7 @@ export default function PipelinesPage() {
   const [intelligenceLoading, setIntelligenceLoading] = useState(false);
   const [compareEnabled, setCompareEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [settingsReadyForAccount, setSettingsReadyForAccount] = useState<string | null>(null);
   const [leadsLoading, setLeadsLoading] = useState(false);
   const [leadsError, setLeadsError] = useState<string | null>(null);
 
@@ -304,9 +318,18 @@ export default function PipelinesPage() {
   // Load organization Lead Intelligence settings & team profiles
   useEffect(() => {
     if (!accountId) return;
+    let cancelled = false;
+    userSelectedPipeline.current = false;
+    seedAttempted.current = false;
+    setIntelSettings(null);
+    setProfiles([]);
+    setSelectedPipelineId("");
+    setStages([]);
+    setDeals([]);
     fetch("/api/pipelines/settings")
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
+        if (cancelled) return;
         if (data?.settings) {
           const s = data.settings as LeadIntelligenceSettings;
           setIntelSettings(s);
@@ -322,7 +345,10 @@ export default function PipelinesPage() {
           }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setSettingsReadyForAccount(accountId);
+      });
 
     supabase
       .from("profiles")
@@ -330,8 +356,12 @@ export default function PipelinesPage() {
       .eq("account_id", accountId)
       .order("full_name")
       .then(({ data }) => {
-        if (data) setProfiles(data as Profile[]);
+        if (!cancelled && data) setProfiles(data as Profile[]);
       });
+
+    return () => {
+      cancelled = true;
+    };
   }, [accountId, supabase]);
 
   // Initial load + seed-if-empty
@@ -368,10 +398,11 @@ export default function PipelinesPage() {
     };
   }, [loadPipelines, seedDefaultPipeline, accountId]);
 
-  // Load stages + deals whenever selected pipeline changes.
-  // Clearing on no-selection is a legitimate sync with URL/prop
-  // state; the load completion uses async setters inside promise
-  // callbacks (not synchronous in the effect body).
+  const settingsReady = Boolean(accountId && settingsReadyForAccount === accountId);
+
+  // Load stages + deals whenever selected pipeline changes (after org
+  // intelligence settings have settled so /api/pipelines/leads does not
+  // fire twice on mount with temporary defaults).
   useEffect(() => {
     if (!selectedPipelineId) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -380,6 +411,7 @@ export default function PipelinesPage() {
       setDeals([]);
       return;
     }
+    if (!settingsReady) return;
     let cancelled = false;
     (async () => {
       const [s, d] = await Promise.all([
@@ -393,7 +425,7 @@ export default function PipelinesPage() {
     return () => {
       cancelled = true;
     };
-  }, [selectedPipelineId, loadStages, loadDeals]);
+  }, [selectedPipelineId, settingsReady, loadStages, loadDeals]);
 
   // Load L4 Sales Intelligence only when Analytics view is active
   useEffect(() => {

@@ -66,6 +66,8 @@ export interface MirrorInboundMediaArgs {
   messageTimestamp?: string | number | null;
   /** Injected in tests. */
   download?: typeof downloadMedia;
+  /** Optional request-scoped callback to reuse downloaded bytes in memory. */
+  onBufferDownloaded?: (downloaded: { buffer: Buffer; mimeType: string }) => void;
 }
 
 /**
@@ -195,6 +197,8 @@ export async function mirrorInboundMedia(
       normalizedMime ??
       normalizeMimeType(contentType) ??
       "application/octet-stream";
+
+    args.onBufferDownloaded?.({ buffer, mimeType: uploadType });
 
     const objectName = mirrorFileName({
       mediaId,

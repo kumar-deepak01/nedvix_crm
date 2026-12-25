@@ -1,4 +1,9 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  beginRpcTrace,
+  classifyRpcErrorOutcome,
+  endRpcTrace,
+} from '@/lib/performance/client-metrics'
 
 export const OVERVIEW_RANGES = [1, 7, 30, 90] as const
 export type OverviewRange = (typeof OVERVIEW_RANGES)[number]
@@ -173,14 +178,158 @@ export function browserTimeZone(): string {
   }
 }
 
+/**
+ * Safety timeout for a single `dashboard_overview` RPC.
+ * Allows observed slow multi-CTE queries (~18.4s) to complete while
+ * aborting hung sockets well before the 60s polling interval.
+ */
+export const OVERVIEW_RPC_TIMEOUT_MS = 25_000
+
 export async function loadOverview(
   db: SupabaseClient,
   days: OverviewRange,
   timeZone: string,
+  signal?: AbortSignal,
 ): Promise<DashboardOverview> {
-  const { data, error } = await db.rpc('dashboard_overview', { p_days: days, p_tz: timeZone })
-  if (error) throw error
-  return data as DashboardOverview
+  const trace = beginRpcTrace('dashboard_overview')
+  try {
+    const query = db.rpc('dashboard_overview', { p_days: days, p_tz: timeZone })
+    const { data, error } = await (signal && typeof query.abortSignal === 'function'
+      ? query.abortSignal(signal)
+      : query)
+    if (error) {
+      throw error
+    }
+    endRpcTrace(trace, { outcome: 'ok' })
+    return data as DashboardOverview
+  } catch (err) {
+    endRpcTrace(trace, {
+      outcome: classifyRpcErrorOutcome(err, { signal }),
+    })
+    throw err
+  }
+}
+
+export interface DashboardOverviewController {
+  refresh: (days: OverviewRange) => Promise<void>
+  reset: () => void
+  dispose: () => void
+  isInFlight: () => boolean
+}
+
+/**
+ * Single-flight, coalescing controller for `dashboard_overview` RPCs.
+ * Prevents overlapping overview queries when polling and Realtime events
+ * fire concurrently, aborts hung requests after `timeoutMs` via
+ * AbortController, runs at most one trailing refresh after completion
+ * or timeout, and drops stale responses if the date range or account
+ * changed mid-flight.
+ */
+export function createDashboardOverviewController(opts: {
+  fetchOverview: (days: OverviewRange, signal: AbortSignal) => Promise<DashboardOverview>
+  onSuccess: (data: DashboardOverview) => void
+  onError: (err: unknown) => void
+  timeoutMs?: number
+}): DashboardOverviewController {
+  const timeoutMs = opts.timeoutMs ?? OVERVIEW_RPC_TIMEOUT_MS
+  let inFlight = false
+  let disposed = false
+  let latestDays: OverviewRange | null = null
+  let rangeEpoch = 0
+  let pendingDays: OverviewRange | null = null
+  let activeAbort: AbortController | null = null
+  let activeTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearTimer = () => {
+    if (activeTimer !== null) {
+      clearTimeout(activeTimer)
+      activeTimer = null
+    }
+  }
+
+  const run = async (days: OverviewRange, epoch: number): Promise<void> => {
+    if (disposed) return
+    inFlight = true
+    const ac = new AbortController()
+    activeAbort = ac
+    let timedOut = false
+
+    const abortPromise = new Promise<never>((_, reject) => {
+      const onAbort = () => {
+        reject(
+          ac.signal.reason instanceof Error
+            ? ac.signal.reason
+            : new Error('Dashboard overview aborted'),
+        )
+      }
+      if (ac.signal.aborted) {
+        onAbort()
+        return
+      }
+      ac.signal.addEventListener('abort', onAbort, { once: true })
+    })
+
+    activeTimer = setTimeout(() => {
+      timedOut = true
+      ac.abort(new Error(`dashboard_overview timed out after ${timeoutMs}ms`))
+    }, timeoutMs)
+
+    try {
+      const data = await Promise.race([
+        opts.fetchOverview(days, ac.signal),
+        abortPromise,
+      ])
+      if (!disposed && !ac.signal.aborted && epoch === rangeEpoch) {
+        opts.onSuccess(data)
+      }
+    } catch (err) {
+      if (!disposed && (timedOut || !ac.signal.aborted) && epoch === rangeEpoch) {
+        opts.onError(err)
+      }
+    } finally {
+      clearTimer()
+      if (activeAbort === ac) {
+        activeAbort = null
+      }
+      inFlight = false
+      if (!disposed && pendingDays !== null) {
+        const nextDays = pendingDays
+        const nextEpoch = rangeEpoch
+        pendingDays = null
+        await run(nextDays, nextEpoch)
+      }
+    }
+  }
+
+  const refresh = async (days: OverviewRange): Promise<void> => {
+    if (disposed) return
+    if (latestDays !== days) {
+      latestDays = days
+      rangeEpoch += 1
+    }
+    if (inFlight) {
+      pendingDays = days
+      return
+    }
+    await run(days, rangeEpoch)
+  }
+
+  return {
+    refresh,
+    reset: () => {
+      disposed = false
+      pendingDays = null
+    },
+    dispose: () => {
+      disposed = true
+      pendingDays = null
+      clearTimer()
+      activeAbort?.abort(new Error('Dashboard overview disposed'))
+      activeAbort = null
+      inFlight = false
+    },
+    isInFlight: () => inFlight,
+  }
 }
 
 export type Trend = 'up' | 'down' | 'flat'

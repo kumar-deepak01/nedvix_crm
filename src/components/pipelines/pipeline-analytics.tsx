@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import dynamic from "next/dynamic";
 import type { Deal, PipelineStage } from "@/types";
 import {
   DollarSign,
@@ -22,7 +23,19 @@ import { formatCurrency } from "@/lib/currency";
 import { useTranslations } from "next-intl";
 import type { SalesIntelligenceResult } from "@/lib/pipelines/analytics-engine";
 import type { ExportReportType } from "@/lib/pipelines/csv-export";
-import { SalesIntelligenceView } from "./sales-intelligence-view";
+
+const SalesIntelligenceView = dynamic(
+  () =>
+    import("./sales-intelligence-view").then((m) => m.SalesIntelligenceView),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-48 items-center justify-center rounded-xl border border-dashed border-border text-sm text-muted-foreground">
+        Loading charts...
+      </div>
+    ),
+  },
+);
 
 export interface PipelineAnalyticsData {
   totalValue: number;

@@ -1,5 +1,9 @@
 import { createBrowserClient } from '@supabase/ssr'
 import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  createInstrumentedSupabaseFetch,
+  isClientPerfEnabled,
+} from '@/lib/performance/client-metrics'
 
 // Singleton instance — one client shared across the whole browser session.
 // Creating multiple clients causes auth-lock contention ("Lock was released
@@ -11,7 +15,10 @@ export function createClient() {
 
   browserClient = createBrowserClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
-    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    isClientPerfEnabled()
+      ? { global: { fetch: createInstrumentedSupabaseFetch() } }
+      : undefined,
   )
 
   return browserClient

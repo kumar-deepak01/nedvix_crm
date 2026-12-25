@@ -182,6 +182,65 @@ describe("PDF Unicode & Branding Snapshot Immutability", () => {
     });
     expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
   });
+
+  it("generates preview-matched salary slip PDFs across all 3 templates", async () => {
+    for (const templateStyle of ["modern", "classic", "minimal"] as const) {
+      const slip: PayrollSalarySlip = {
+        id: "slip-preview-1",
+        account_id: "org-a",
+        employee_id: "emp-1",
+        slip_number: "SAL-1003",
+        pay_month: 12,
+        pay_year: 2026,
+        issue_date: "2026-12-24",
+        working_days: 30,
+        paid_days: 30,
+        lwp_days: 0,
+        overtime_hours: 0,
+        gross_earnings: 900,
+        total_deductions: 0,
+        net_pay: 900,
+        status: "issued",
+        payment_method: "bank_transfer",
+        payment_date: null,
+        payment_reference: null,
+        notes: null,
+        employee_snapshot: {
+          full_name: "DEEPAK KUMAR",
+          employee_code: "MJM102",
+          designation: "Tech",
+          department: "Tech team",
+        },
+        branding_snapshot: {
+          business_name: "My JEE MENTOR",
+          address: "Kharghar, Navi Mumbai, Maharashtra 410210, India.",
+          accent_color: "#f97316",
+          template_style: templateStyle,
+        },
+        issued_at: "2026-12-24T00:00:00Z",
+        paid_at: null,
+        cancelled_at: null,
+        created_at: "2026-12-24T00:00:00Z",
+        updated_at: "2026-12-24T00:00:00Z",
+        items: [
+          { component_type: "earning", label: "Basic Salary", amount: 900, is_recurring: true },
+          { component_type: "deduction", label: "Deduction", amount: 0, is_recurring: false },
+        ],
+      };
+
+      const bytes = await generateSalarySlipPdf(slip);
+      expect(bytes.byteLength).toBeGreaterThan(10_000);
+      expect(new TextDecoder().decode(bytes.slice(0, 5))).toBe("%PDF-");
+
+      if (templateStyle === "modern" && process.env.WRITE_PREVIEW_PDF === "1") {
+        const fs = await import("node:fs");
+        fs.writeFileSync(
+          "C:/Users/dk261/.gemini/antigravity/brain/c68e945c-6c81-4726-8492-313fc161c46b/scratch/salary-slip-test.pdf",
+          bytes,
+        );
+      }
+    }
+  });
 });
 
 describe("Two-Organization Tenant Isolation, Agent Restrictions & Immutability", () => {

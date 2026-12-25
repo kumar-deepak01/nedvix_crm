@@ -11,6 +11,7 @@ import {
   type QuickView,
 } from '@/lib/pipelines/date-range'
 import { getDayBoundsInTimeZone } from '@/lib/calendar/validation'
+import { appendServerTiming, isServerPerfEnabled } from '@/lib/performance/server-metrics'
 import type { Deal, PipelineStage } from '@/types'
 
 function computeStageProbability(
@@ -30,9 +31,14 @@ function computeStageProbability(
 }
 
 export async function GET(request: Request) {
+  const perfEnabled = isServerPerfEnabled()
+  const reqStartMs = perfEnabled ? performance.now() : 0
   try {
+    const authStartMs = perfEnabled ? performance.now() : 0
     const ctx = await requireRole('viewer')
     await requireModuleEnabled(ctx.accountId, 'pipelines')
+    const authMs = perfEnabled ? performance.now() - authStartMs : 0
+    const handlerStartMs = perfEnabled ? performance.now() : 0
     const url = new URL(request.url)
 
     const pipelineId = url.searchParams.get('pipelineId')
@@ -307,7 +313,7 @@ export async function GET(request: Request) {
     const startIdx = (page - 1) * pageSize
     const pagedDeals = sorted.slice(startIdx, startIdx + pageSize)
 
-    return NextResponse.json({
+    const res = NextResponse.json({
       deals: pagedDeals,
       totalCount: sorted.length,
       page,
@@ -345,6 +351,14 @@ export async function GET(request: Request) {
         }),
       },
     })
+    if (perfEnabled) {
+      appendServerTiming(res.headers, [
+        { name: 'auth', durMs: authMs },
+        { name: 'handler', durMs: performance.now() - handlerStartMs },
+        { name: 'total', durMs: performance.now() - reqStartMs },
+      ])
+    }
+    return res
   } catch (error) {
     return toErrorResponse(error)
   }

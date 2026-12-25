@@ -1,5 +1,6 @@
 import { cache } from "react";
 import { createClient } from "@/lib/supabase/server";
+import { isServerPerfEnabled } from "@/lib/performance/server-metrics";
 import { supabaseAdmin } from "@/lib/automations/admin-client";
 import { isAccountRole, type AccountRole } from "@/lib/auth/roles";
 import { safeNextPath } from "@/lib/auth/callback";
@@ -97,11 +98,21 @@ export function resolveDestinationForIdentity(
  */
 export const resolveServerIdentity = cache(
   async (): Promise<ResolvedIdentity> => {
+  const perfEnabled = isServerPerfEnabled();
+  const idStartMs = perfEnabled ? performance.now() : 0;
   const supabase = await createClient();
+  const authStartMs = perfEnabled ? performance.now() : 0;
   const {
     data: { user },
     error: userErr,
   } = await supabase.auth.getUser();
+  if (perfEnabled) {
+    console.debug("[perf:server]", {
+      op: "resolveServerIdentity.getUser",
+      durMs: Math.round((performance.now() - authStartMs) * 10) / 10,
+      totalBeforeDbMs: Math.round((performance.now() - idStartMs) * 10) / 10,
+    });
+  }
 
   if (userErr || !user) {
     return {

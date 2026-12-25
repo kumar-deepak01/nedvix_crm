@@ -12,10 +12,12 @@ import { loadActivity } from '@/lib/dashboard/queries'
 import type { ActivityItem } from '@/lib/dashboard/types'
 import {
   browserTimeZone,
+  createDashboardOverviewController,
   loadOverview,
   needsSetup,
   parseOverviewRange,
   type DashboardOverview,
+  type DashboardOverviewController,
   type OverviewRange,
 } from '@/lib/dashboard/overview'
 import { derivePresence } from '@/lib/presence'
@@ -47,35 +49,56 @@ function DashboardPageInner() {
   const router = useRouter()
   const searchParams = useSearchParams()
   const range = parseOverviewRange(searchParams.get('range'))
-  const { defaultCurrency, profile } = useAuth()
+  const { accountId, defaultCurrency, profile } = useAuth()
 
-  const [overview, setOverview] = useState<DashboardOverview | null>(null)
-  const [failed, setFailed] = useState(false)
+  const [overviewState, setOverviewState] = useState<{
+    accountId: string | null
+    data: DashboardOverview
+  } | null>(null)
+  const [failedAccountId, setFailedAccountId] = useState<string | null>(null)
   const [activity, setActivity] = useState<ActivityItem[] | null>(null)
   const [activityLoading, setActivityLoading] = useState(true)
   const [now, setNow] = useState(() => Date.now())
-  const requestRef = useRef(0)
+  const controllerRef = useRef<DashboardOverviewController | null>(null)
   const debounceRef = useRef<number | null>(null)
 
-  const refresh = useCallback((days: OverviewRange) => {
-    const request = ++requestRef.current
-    loadOverview(createClient(), days, browserTimeZone())
-      .then((data) => {
-        if (request !== requestRef.current) return
-        setOverview(data)
-        setFailed(false)
+  const overview = overviewState?.accountId === accountId ? overviewState.data : null
+  const failed = failedAccountId === accountId
+
+  useEffect(() => {
+    const controller = createDashboardOverviewController({
+      fetchOverview: (days, signal) =>
+        loadOverview(createClient(), days, browserTimeZone(), signal),
+      onSuccess: (data) => {
+        setOverviewState({ accountId, data })
+        setFailedAccountId(null)
         setNow(Date.now())
-      })
-      .catch((err) => {
-        if (request !== requestRef.current) return
+      },
+      onError: (err) => {
         console.error('[dashboard] overview failed:', err)
-        setFailed(true)
-      })
+        setFailedAccountId(accountId ?? '__no_account__')
+      },
+    })
+    controllerRef.current = controller
+    return () => {
+      controller.dispose()
+      if (controllerRef.current === controller) {
+        controllerRef.current = null
+      }
+      if (debounceRef.current) {
+        window.clearTimeout(debounceRef.current)
+        debounceRef.current = null
+      }
+    }
+  }, [accountId])
+
+  const refresh = useCallback((days: OverviewRange) => {
+    void controllerRef.current?.refresh(days)
   }, [])
 
   useEffect(() => {
     refresh(range)
-  }, [range, refresh])
+  }, [accountId, range, refresh])
 
   useEffect(() => {
     loadActivity(createClient(), 50)
@@ -106,6 +129,7 @@ function DashboardPageInner() {
 
   useRealtime({
     channelName: 'dashboard-overview',
+    accountId,
     onMessageEvent: scheduleRefresh,
     onConversationEvent: scheduleRefresh,
   })
@@ -114,7 +138,7 @@ function DashboardPageInner() {
     (next: OverviewRange) => {
       const params = new URLSearchParams(searchParams.toString())
       params.set('range', String(next))
-      setFailed(false)
+      setFailedAccountId(null)
       router.replace(`/dashboard?${params.toString()}`, { scroll: false })
     },
     [router, searchParams],

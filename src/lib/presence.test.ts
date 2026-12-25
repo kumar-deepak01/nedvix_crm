@@ -1,7 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   OFFLINE_AFTER_MS,
+  createPresenceHeartbeatController,
   derivePresence,
   formatLastSeen,
   presenceLabel,
@@ -83,5 +84,201 @@ describe("summarize", () => {
 
   it("returns zeroes for an empty roster", () => {
     expect(summarize([])).toEqual({ online: 0, away: 0, offline: 0 });
+  });
+});
+
+describe("createPresenceHeartbeatController", () => {
+  it("prevents overlapping touch_presence calls when a slow request is in flight and recovers on completion", async () => {
+    let resolveSlow!: (v: { error: null }) => void;
+    let nowMs = 10_000;
+    const sendBeat = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<{ error: null }>((res) => {
+            resolveSlow = res;
+          }),
+      )
+      .mockResolvedValue({ error: null });
+
+    const ctrl = createPresenceHeartbeatController({
+      getStatus: () => "online",
+      sendBeat,
+      now: () => nowMs,
+    });
+
+    const p1 = ctrl.beat();
+    expect(ctrl.isInFlight()).toBe(true);
+    expect(sendBeat).toHaveBeenCalledTimes(1);
+
+    // 30s interval or focus arrives while slow beat is still pending
+    nowMs += 30_000;
+    await ctrl.beat();
+    await ctrl.beat();
+    expect(sendBeat).toHaveBeenCalledTimes(1);
+
+    resolveSlow({ error: null });
+    await p1;
+    expect(ctrl.isInFlight()).toBe(false);
+
+    // Subsequent beat after slow request finishes succeeds
+    nowMs += 30_000;
+    await ctrl.beat();
+    expect(sendBeat).toHaveBeenCalledTimes(2);
+  });
+
+  it("releases the guard on RPC error or thrown exception without infinite retries, and recovers on next beat", async () => {
+    let nowMs = 10_000;
+    const onError = vi.fn();
+    const sendBeat = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("network timeout"))
+      .mockResolvedValueOnce({ error: { message: "rpc failed" } })
+      .mockResolvedValueOnce({ error: null });
+
+    const ctrl = createPresenceHeartbeatController({
+      getStatus: () => "away",
+      sendBeat,
+      onError,
+      now: () => nowMs,
+    });
+
+    await ctrl.beat();
+    expect(ctrl.isInFlight()).toBe(false);
+    expect(onError).toHaveBeenCalledWith("network timeout");
+    expect(sendBeat).toHaveBeenCalledTimes(1);
+
+    nowMs += 30_000;
+    await ctrl.beat();
+    expect(ctrl.isInFlight()).toBe(false);
+    expect(onError).toHaveBeenCalledWith("rpc failed");
+    expect(sendBeat).toHaveBeenCalledTimes(2);
+
+    nowMs += 30_000;
+    await ctrl.beat();
+    expect(ctrl.isInFlight()).toBe(false);
+    expect(sendBeat).toHaveBeenCalledTimes(3);
+  });
+
+  it("coalesces repeated focus and visibility events within 1s and stops logging after dispose", async () => {
+    let nowMs = 10_000;
+    let rejectPending!: (err: Error) => void;
+    const onError = vi.fn();
+    const sendBeat = vi
+      .fn()
+      .mockResolvedValueOnce({ error: null })
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, rej) => {
+            rejectPending = rej;
+          }),
+      );
+
+    const ctrl = createPresenceHeartbeatController({
+      getStatus: () => "online",
+      sendBeat,
+      onError,
+      now: () => nowMs,
+    });
+
+    // visibilitychange + focus in same frame (< 1s)
+    await ctrl.beat();
+    nowMs += 200;
+    await ctrl.beat();
+    expect(sendBeat).toHaveBeenCalledTimes(1);
+
+    // After 1s+, next beat starts and then component unmounts / account changes
+    nowMs += 2_000;
+    const p2 = ctrl.beat();
+    ctrl.dispose();
+    await ctrl.beat(); // ignored after dispose
+    expect(sendBeat).toHaveBeenCalledTimes(2);
+
+    rejectPending(new Error("late unmount error"));
+    await p2;
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("aborts a never-settling touch_presence RPC on timeout, cleans up timers, ignores late resolution, and recovers on next beat", async () => {
+    vi.useFakeTimers();
+    try {
+      let nowMs = 10_000;
+      let capturedSignal: AbortSignal | null = null;
+      let resolveLate!: (v: { error: null }) => void;
+      const onError = vi.fn();
+      const sendBeat = vi
+        .fn()
+        .mockImplementationOnce((_status: string, signal: AbortSignal) => {
+          capturedSignal = signal;
+          // Never settles on its own
+          return new Promise<{ error: null }>((res) => {
+            resolveLate = res;
+          });
+        })
+        .mockResolvedValueOnce({ error: null });
+
+      const ctrl = createPresenceHeartbeatController({
+        getStatus: () => "online",
+        sendBeat,
+        onError,
+        now: () => nowMs,
+        timeoutMs: 10_000,
+      });
+
+      const p1 = ctrl.beat();
+      expect(ctrl.isInFlight()).toBe(true);
+      expect(capturedSignal!.aborted).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      await p1;
+
+      expect(capturedSignal!.aborted).toBe(true);
+      expect(ctrl.isInFlight()).toBe(false);
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+
+      // Late resolution after abort must not break state or trigger errors
+      resolveLate({ error: null });
+      await Promise.resolve();
+
+      // Next 30s heartbeat recovers cleanly
+      nowMs += 30_000;
+      await ctrl.beat();
+      expect(sendBeat).toHaveBeenCalledTimes(2);
+      expect(ctrl.isInFlight()).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("aborts in-flight touch_presence and clears timers on dispose (unmount / account switch)", async () => {
+    vi.useFakeTimers();
+    try {
+      let capturedSignal: AbortSignal | null = null;
+      const onError = vi.fn();
+      const sendBeat = vi.fn((_status: string, signal: AbortSignal) => {
+        capturedSignal = signal;
+        return new Promise<{ error: null }>(() => {});
+      });
+
+      const ctrl = createPresenceHeartbeatController({
+        getStatus: () => "online",
+        sendBeat,
+        onError,
+        timeoutMs: 10_000,
+      });
+
+      const p1 = ctrl.beat();
+      expect(capturedSignal!.aborted).toBe(false);
+      ctrl.dispose();
+      await p1;
+
+      expect(capturedSignal!.aborted).toBe(true);
+      expect(ctrl.isInFlight()).toBe(false);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(onError).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

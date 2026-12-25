@@ -18,6 +18,14 @@ import { getT, type Translate } from '@/lib/i18n/translate';
 export const HEARTBEAT_MS = 30_000;
 
 /**
+ * Safety timeout for a single `touch_presence` RPC.
+ * Single-row PK upsert normally takes <300ms; 10s aborts hung sockets
+ * well before the next 30s beat while staying comfortably inside the
+ * 75s OFFLINE_AFTER_MS window.
+ */
+export const PRESENCE_RPC_TIMEOUT_MS = 10_000;
+
+/**
  * A member whose last heartbeat is older than this is treated as
  * offline regardless of its stored status. ~2.5 missed beats, so a
  * single dropped heartbeat doesn't flap a member offline.
@@ -119,4 +127,109 @@ export function summarize(statuses: PresenceStatus[]): {
   const counts = { online: 0, away: 0, offline: 0 };
   for (const s of statuses) counts[s] += 1;
   return counts;
+}
+
+export interface PresenceHeartbeatController {
+  beat: () => Promise<void>;
+  dispose: () => void;
+  isInFlight: () => boolean;
+}
+
+/**
+ * Single-flight, burst-coalescing controller for `touch_presence` RPCs.
+ * Ensures at most one heartbeat request is in flight at any time,
+ * aborts hung requests after `timeoutMs` via AbortController, coalesces
+ * focus/visibility bursts within `minGapMs`, and always releases the
+ * in-flight guard on success, failure, timeout, or disposal.
+ */
+export function createPresenceHeartbeatController(opts: {
+  getStatus: () => StoredPresence;
+  sendBeat: (
+    status: StoredPresence,
+    signal: AbortSignal,
+  ) => PromiseLike<{ error?: { message: string } | null }>;
+  onError?: (message: string) => void;
+  now?: () => number;
+  minGapMs?: number;
+  timeoutMs?: number;
+}): PresenceHeartbeatController {
+  const now = opts.now ?? (() => Date.now());
+  const minGapMs = opts.minGapMs ?? 1_000;
+  const timeoutMs = opts.timeoutMs ?? PRESENCE_RPC_TIMEOUT_MS;
+  let inFlight = false;
+  let disposed = false;
+  let lastBeatAt = 0;
+  let activeAbort: AbortController | null = null;
+  let activeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearTimer = () => {
+    if (activeTimer !== null) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+  };
+
+  const beat = async () => {
+    if (disposed || inFlight) return;
+    const t = now();
+    if (t - lastBeatAt < minGapMs) return;
+    lastBeatAt = t;
+    inFlight = true;
+
+    const ac = new AbortController();
+    activeAbort = ac;
+    let timedOut = false;
+
+    const abortPromise = new Promise<never>((_, reject) => {
+      const onAbort = () => {
+        reject(
+          ac.signal.reason instanceof Error
+            ? ac.signal.reason
+            : new Error("Presence heartbeat aborted"),
+        );
+      };
+      if (ac.signal.aborted) {
+        onAbort();
+        return;
+      }
+      ac.signal.addEventListener("abort", onAbort, { once: true });
+    });
+
+    activeTimer = setTimeout(() => {
+      timedOut = true;
+      ac.abort(new Error(`touch_presence timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    try {
+      const result = await Promise.race([
+        Promise.resolve(opts.sendBeat(opts.getStatus(), ac.signal)),
+        abortPromise,
+      ]);
+      if (result?.error && !disposed && !ac.signal.aborted) {
+        opts.onError?.(result.error.message);
+      }
+    } catch (err) {
+      if (!disposed && (timedOut || !ac.signal.aborted)) {
+        opts.onError?.(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      clearTimer();
+      if (activeAbort === ac) {
+        activeAbort = null;
+      }
+      inFlight = false;
+    }
+  };
+
+  return {
+    beat,
+    dispose: () => {
+      disposed = true;
+      clearTimer();
+      activeAbort?.abort(new Error("Presence heartbeat disposed"));
+      activeAbort = null;
+      inFlight = false;
+    },
+    isInFlight: () => inFlight,
+  };
 }

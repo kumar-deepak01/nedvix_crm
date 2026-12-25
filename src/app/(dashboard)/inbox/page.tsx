@@ -10,6 +10,7 @@ import {
 } from "@/lib/inbox/conversations";
 import type { Conversation, Message, Contact, ConversationStatus } from "@/types";
 import { useRealtime } from "@/hooks/use-realtime";
+import { useAuth } from "@/hooks/use-auth";
 import { ConversationList, type LockedConversation } from "@/components/inbox/conversation-list";
 import { parseInboxFilter } from "@/lib/inbox/inbox-filters";
 import { MessageThread } from "@/components/inbox/message-thread";
@@ -54,6 +55,7 @@ function InboxPageInner() {
   const t = useTranslations("Inbox.page");
   const router = useRouter();
   const searchParams = useSearchParams();
+  const { accountId } = useAuth();
   /**
    * `?c=<id>` deep-link support. Used when landing here from the
    * dashboard's recent-conversations list so the right thread opens
@@ -210,66 +212,48 @@ function InboxPageInner() {
     }
   }, []);
 
-  // Check WhatsApp connection status on mount
+  // Check WhatsApp connection status on mount (reusing accountId from useAuth)
   useEffect(() => {
+    if (!accountId) return;
+    let cancelled = false;
+    // Reset tenant-scoped view state immediately when switching accounts.
+    setAgentNames({});
+    setConversations([]);
+    setActiveConversation(null);
+    setMessages([]);
     const checkConnection = async () => {
       const supabase = createClient();
-      const {
-        data: { session },
-      } = await supabase.auth.getSession();
-      const user = session?.user;
+      const [statusRes, cfgRes] = await Promise.allSettled([
+        supabase
+          .from("whatsapp_config")
+          .select("status")
+          .eq("account_id", accountId)
+          .maybeSingle(),
+        fetch("/api/whatsapp/config", { method: "GET" }),
+      ]);
 
-      if (!user) return;
+      if (cancelled) return;
 
-      // whatsapp_config is one-row-per-account post-multi-user, so
-      // the previous `.eq('user_id', user.id)` would miss the row
-      // for any teammate who didn't personally save the config —
-      // the "WhatsApp not connected" banner would show in the
-      // shared inbox even though the admin had it configured.
-      // Resolve account_id via the profile and query by that.
-      const { data: profile } = await supabase
-        .from("profiles")
-        .select("account_id")
-        .eq("user_id", user.id)
-        .maybeSingle();
-      const accountId = profile?.account_id as string | undefined;
-      if (!accountId) {
-        setWhatsappConnected(false);
-        return;
+      if (statusRes.status === "fulfilled") {
+        setWhatsappConnected(statusRes.value.data?.status === "connected");
       }
-
-      const { data } = await supabase
-        .from("whatsapp_config")
-        .select("status")
-        .eq("account_id", accountId)
-        .maybeSingle();
-
-      setWhatsappConnected(data?.status === "connected");
-
-      const { data: profileRows } = await supabase
-        .from("profiles")
-        .select("user_id, full_name");
-      if (profileRows) {
-        const map: Record<string, string> = {};
-        for (const p of profileRows as { user_id: string; full_name: string | null }[]) {
-          if (p.user_id && p.full_name) map[p.user_id] = p.full_name;
+      if (cfgRes.status === "fulfilled" && cfgRes.value.ok) {
+        try {
+          const cfg = await cfgRes.value.json();
+          if (!cancelled) {
+            setHasAccessToken(cfg.has_access_token !== false);
+          }
+        } catch {
+          // Keep default true on parse error.
         }
-        setAgentNames(map);
-      }
-
-      try {
-        const res = await fetch("/api/whatsapp/config", { method: "GET" });
-        if (res.ok) {
-          const cfg = await res.json();
-          setHasAccessToken(cfg.has_access_token !== false);
-        }
-      } catch {
-        // Keep default true on transient network failure so we don't lock out valid setups.
       }
     };
 
-    checkConnection();
-  }, []);
+    void checkConnection();
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId]);
 
   // Handle realtime message events
   const handleMessageEvent = useCallback(
@@ -394,6 +378,7 @@ function InboxPageInner() {
   // throttle) are simply lost. We need a way to catch up.
   const { isConnected } = useRealtime({
     channelName: "inbox-realtime",
+    accountId,
     onMessageEvent: handleMessageEvent,
     onConversationEvent: handleConversationEvent,
     enabled: true,
@@ -436,7 +421,13 @@ function InboxPageInner() {
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
+    const activeTimer = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        setResyncToken((n) => n + 1);
+      }
+    }, 5 * 60_000);
     return () => {
+      clearInterval(activeTimer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, []);
@@ -668,6 +659,7 @@ function InboxPageInner() {
             conversations={conversations}
             onConversationsLoaded={handleConversationsLoaded}
             onLockedConversationsLoaded={setLockedConversations}
+            onAgentsLoaded={setAgentNames}
             resyncToken={resyncToken}
             initialFilter={parseInboxFilter(searchParams.get("filter"))}
           />

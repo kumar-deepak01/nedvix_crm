@@ -53,6 +53,14 @@ import {
 import { applyMessageStatus } from '@/lib/whatsapp/message-status-sync'
 import { maybeAutoAssignConversation } from '@/lib/whatsapp/auto-assign'
 import { processInboundLeadIntelligence } from '@/lib/pipelines/lead-processor'
+import { getAccountLockedModules } from '@/lib/platform/entitlements'
+import { isAccountActiveForBackground } from '@/lib/platform/lifecycle'
+import type { CrmModuleId } from '@/lib/platform/modules'
+import {
+  MAX_WEBHOOK_CUSTOMER_CONCURRENCY,
+  planInboundExecutionGroups,
+  runBoundedConcurrentGroups,
+} from '@/lib/whatsapp/webhook-concurrency'
 import { scheduleAiVoiceCallForEnquiry } from '@/lib/integrations/ai-voice/service'
 
 // The `after()` callback in POST runs within this route's max duration.
@@ -561,31 +569,62 @@ async function processWebhook(
       }
 
       const value = change.value
+      const hasInboundMessages = Boolean(value.messages && value.contacts)
+      const phoneNumberId = value.metadata?.phone_number_id
 
-      // Handle status updates
-      if (value.statuses) {
-        const statusAccountId = await resolveAccountForPhoneNumber(
-          value.metadata?.phone_number_id
-        )
-        for (const status of value.statuses) {
-          await handleStatusUpdate(status, statusAccountId)
+      // Scope whatsapp_config lookup strictly to this single change block
+      // so mixed statuses+messages share 1 lookup without carrying stale
+      // config across separate change blocks.
+      let changeConfigPromise: Promise<{
+        data: Record<string, unknown>[] | null
+        error: { message: string } | null
+      }> | null = null
+      const getChangeConfigs = () => {
+        if (!changeConfigPromise) {
+          changeConfigPromise = Promise.resolve(
+            supabaseAdmin()
+              .from('whatsapp_config')
+              .select('*')
+              .eq('phone_number_id', phoneNumberId),
+          )
         }
+        return changeConfigPromise
+      }
+
+      // Process status updates sequentially BEFORE inbound messages in this change
+      // so broadcast reply attribution (sent_at) and broadcast_recipients aggregate
+      // counts remain strictly consistent.
+      if (value.statuses) {
+        const statusList = value.statuses
+        const statusCount = statusList.length
+        const runStatuses = async () => {
+          let statusAccountId: string | null = null
+          if (phoneNumberId && hasInboundMessages) {
+            const { data: cfgRows, error: cfgErr } = await getChangeConfigs()
+            if (!cfgErr && cfgRows && cfgRows.length === 1) {
+              statusAccountId = String(cfgRows[0].account_id)
+            }
+          } else {
+            statusAccountId = await resolveAccountForPhoneNumber(phoneNumberId)
+          }
+
+          for (const status of statusList) {
+            try {
+              await handleStatusUpdate(status, statusAccountId)
+            } catch (err) {
+              console.error('[webhook] status update failed:', status.id, err)
+            }
+          }
+        }
+        await (perf
+          ? perf.measure('status_updates', runStatuses, { count: statusCount })
+          : runStatuses())
       }
 
       // Handle incoming messages
-      if (!value.messages || !value.contacts) continue
+      if (!hasInboundMessages) continue
 
-      const phoneNumberId = value.metadata.phone_number_id
-
-      // Find user's config by phone_number_id. `.single()` returns
-      // PGRST116 for both 0 rows AND ≥2 rows — distinguish them so
-      // operators see the real cause in logs. ≥2 rows shouldn't happen
-      // post-migration 013 (UNIQUE constraint), but a row created
-      // before the constraint, or a race, would still surface here.
-      const { data: configRows, error: configError } = await supabaseAdmin()
-        .from('whatsapp_config')
-        .select('*')
-        .eq('phone_number_id', phoneNumberId)
+      const { data: configRows, error: configError } = await getChangeConfigs()
 
       if (configError) {
         console.error(
@@ -607,12 +646,13 @@ async function processWebhook(
           phoneNumberId,
           '— inbound message dropped. Resolve duplicates so each number maps to a single account.',
           'Account owners:',
-          configRows.map((r: { account_id: string; user_id: string }) => `${r.account_id} (admin ${r.user_id})`)
+          configRows.map((r) => `${r.account_id} (admin ${r.user_id})`)
         )
         continue
       }
 
-      const config = configRows[0]
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const config = configRows[0] as any
 
       const lastInboundUpdatePromise = isStaleOrNull(config.last_inbound_at, ONE_MINUTE_MS)
         ? Promise.resolve(
@@ -629,36 +669,70 @@ async function processWebhook(
         ? decrypt(config.access_token)
         : null
 
-      const inboundMessages = value.messages
-      const inboundContacts = value.contacts
-      const processMessagesPromise = (async () => {
-        for (let i = 0; i < inboundMessages.length; i++) {
-          const message = inboundMessages[i]
-          const contact = inboundContacts[i] || inboundContacts[0]
-
-          await processMessage(
-            message,
-            contact,
-            // Tenancy — drives every contact / conversation lookup
-            // and the engines' active-row dispatch.
-            config.account_id,
-            // Audit / sender-of-record — used as the user_id on row
-            // inserts that need it for NOT NULL FK compliance. Always
-            // the admin who saved the WhatsApp config.
-            config.user_id,
-            decryptedAccessToken,
-            // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
-            // read before migration 039 lands would have it undefined,
-            // and losing attachments is the failure mode worth avoiding.
-            config.mirror_inbound_media !== false,
-            phoneNumberId,
-            perf,
-            config.auto_read_receipts !== false,
-          )
+      const inboundMessages = value.messages!
+      const inboundContacts = value.contacts!
+      const itemsWithIdentity = inboundMessages.map((message, i) => {
+        const contact = inboundContacts[i] || inboundContacts[0]
+        return {
+          message,
+          contact,
+          accountId: config.account_id as string,
+          identity: resolveInboundIdentity(message, contact),
         }
-      })()
+      })
+      const customerGroups = planInboundExecutionGroups(
+        itemsWithIdentity,
+        MAX_WEBHOOK_CUSTOMER_CONCURRENCY,
+      )
 
-      await Promise.all([lastInboundUpdatePromise, processMessagesPromise])
+      const processMessagesPromise = runBoundedConcurrentGroups(
+        customerGroups,
+        MAX_WEBHOOK_CUSTOMER_CONCURRENCY,
+        async (group) => {
+          for (const item of group) {
+            try {
+              await processMessage(
+                item.message,
+                item.contact,
+                // Tenancy — drives every contact / conversation lookup
+                // and the engines' active-row dispatch.
+                config.account_id,
+                // Audit / sender-of-record — used as the user_id on row
+                // inserts that need it for NOT NULL FK compliance. Always
+                // the admin who saved the WhatsApp config.
+                config.user_id,
+                decryptedAccessToken,
+                // Default ON: the column is NOT NULL DEFAULT TRUE, but a row
+                // read before migration 039 lands would have it undefined,
+                // and losing attachments is the failure mode worth avoiding.
+                config.mirror_inbound_media !== false,
+                phoneNumberId,
+                perf,
+                config.auto_read_receipts !== false,
+              )
+            } catch (err) {
+              console.error(
+                '[webhook] inbound message processing failed:',
+                item.message.id,
+                err,
+              )
+            }
+          }
+        },
+        (err) => {
+          console.error('[webhook] customer group processing failed:', err)
+        },
+      )
+
+      const settled = await Promise.allSettled([
+        lastInboundUpdatePromise,
+        processMessagesPromise,
+      ])
+      for (const outcome of settled) {
+        if (outcome.status === 'rejected') {
+          console.error('[webhook] inbound change branch failed:', outcome.reason)
+        }
+      }
     }
   }
 }
@@ -692,42 +766,46 @@ async function handleStatusUpdate(
     )
   }
 
-  const advancedMessages = accountId
-    ? await applyMessageStatus(supabaseAdmin(), accountId, {
-        wamid: status.id,
-        status: status.status,
-        failure,
-        statusAt: metaTimestampToIso(status.timestamp),
-      })
-    : []
+  const admin = supabaseAdmin()
+  const occurredAtIso = metaTimestampToIso(status.timestamp) ?? new Date().toISOString()
 
-  // Webhook fan-out for this status change happens at the END of this
-  // handler (after the broadcast mirror below), so a slow subscriber
-  // endpoint can't delay the broadcast_recipients update.
-
-  // 2) Mirror onto broadcast_recipients via whatsapp_message_id
-  //    (added in migration 003). The aggregate trigger on
-  //    broadcast_recipients re-derives the parent broadcast's
-  //    sent/delivered/read/failed counts automatically.
-  await applyBroadcastRecipientStatus(supabaseAdmin(), {
-    whatsappMessageId: status.id,
-    status: status.status,
-    occurredAt: new Date(parseInt(status.timestamp) * 1000).toISOString(),
-    failure,
-  })
-
-  // 2b) Mirror onto payroll_whatsapp_deliveries via provider_message_id (best-effort)
-  try {
-    await applyPayrollWhatsAppStatus(supabaseAdmin(), {
+  // Run the three disjoint DB status mirrors in parallel (messages,
+  // broadcast_recipients, payroll_whatsapp_deliveries) using allSettled so
+  // all started mirrors are always awaited and one failure never abandons siblings.
+  const [msgResult, broadcastResult, payrollResult] = await Promise.allSettled([
+    accountId
+      ? applyMessageStatus(admin, accountId, {
+          wamid: status.id,
+          status: status.status,
+          failure,
+          statusAt: metaTimestampToIso(status.timestamp),
+        })
+      : Promise.resolve([]),
+    applyBroadcastRecipientStatus(admin, {
+      whatsappMessageId: status.id,
+      status: status.status,
+      occurredAt: new Date(parseInt(status.timestamp) * 1000).toISOString(),
+      failure,
+    }),
+    applyPayrollWhatsAppStatus(admin, {
       wamid: status.id,
       status: status.status,
-      occurredAt: metaTimestampToIso(status.timestamp) ?? new Date().toISOString(),
+      occurredAt: occurredAtIso,
       accountId,
       failure,
-    })
-  } catch (err) {
-    console.debug('[webhook] applyPayrollWhatsAppStatus skipped:', err)
+    }),
+  ])
+
+  if (msgResult.status === 'rejected') {
+    console.error('[webhook] applyMessageStatus failed:', msgResult.reason)
   }
+  if (broadcastResult.status === 'rejected') {
+    console.error('[webhook] applyBroadcastRecipientStatus failed:', broadcastResult.reason)
+  }
+  if (payrollResult.status === 'rejected') {
+    console.debug('[webhook] applyPayrollWhatsAppStatus skipped:', payrollResult.reason)
+  }
+  const advancedMessages = msgResult.status === 'fulfilled' ? msgResult.value : []
 
   // 3) Webhook fan-out for messages we store (inbox / API sends).
   //    Runs last so a slow subscriber can't delay the mirrors above.
@@ -982,6 +1060,7 @@ async function processMessage(
       errorCode,
       errorTitle,
       errorDetails,
+      preloadedAudioBuffer,
     } = parsedContent
 
   // Insert message — field names MUST match the messages table schema
@@ -1271,6 +1350,12 @@ async function processMessage(
               mediaId: message.audio!.id,
               mimeType: message.audio!.mime_type || mediaType || 'audio/ogg',
               mediaUrl,
+              ...(preloadedAudioBuffer
+                ? {
+                    preloadedBuffer: preloadedAudioBuffer.buffer,
+                    preloadedMimeType: preloadedAudioBuffer.mimeType,
+                  }
+                : {}),
             },
           }
         : {}),
@@ -1280,6 +1365,28 @@ async function processMessage(
 
   // Ensure conversation.created settles before message.received.
   await convCreatedPromise
+  // Resolve post-AI authorization freshly AFTER dispatchInboundToAiReply finishes
+  // so any suspension or entitlement revocation occurring during Gemini generation
+  // is enforced at this boundary, while sharing the concurrent snapshot across
+  // Lead Intelligence and AI Voice Calling in the same Promise.all fan-out.
+  let postAiAccessPromise: Promise<{
+    accountId: string
+    active: boolean
+    lockedModules: ReadonlySet<CrmModuleId>
+  }> | null = null
+  const getPostAiAccess = () => {
+    if (!postAiAccessPromise) {
+      postAiAccessPromise = Promise.all([
+        isAccountActiveForBackground(accountId),
+        getAccountLockedModules(accountId),
+      ]).then(([active, lockedModules]) => ({
+        accountId,
+        active,
+        lockedModules,
+      }))
+    }
+    return postAiAccessPromise
+  }
   await Promise.all([
     dispatchWebhookEvent(supabaseAdmin(), accountId, 'message.received', {
       conversation_id: conversation.id,
@@ -1302,35 +1409,53 @@ async function processMessage(
         })
       : Promise.resolve(),
     inboundText.trim() && typeof processInboundLeadIntelligence === 'function'
-      ? processInboundLeadIntelligence({
-          admin: supabaseAdmin(),
-          accountId,
-          userId: configOwnerUserId,
-          contactId: contactRecord.id,
-          contactLabel: contactRecord.name || identityDisplayName(identity) || 'WhatsApp Lead',
-          conversationId: conversation.id,
-          whatsappMessageId: message.id,
-          messageText: inboundText,
-          receivedAt,
-        }).catch((err) => {
-          console.warn('[lead-intel] hook failed (continuing):', err)
-        })
+      ? getPostAiAccess()
+          .then((preloadedAccess) =>
+            processInboundLeadIntelligence({
+              admin: supabaseAdmin(),
+              accountId,
+              userId: configOwnerUserId,
+              contactId: contactRecord.id,
+              contactLabel:
+                contactRecord.name || identityDisplayName(identity) || 'WhatsApp Lead',
+              conversationId: conversation.id,
+              whatsappMessageId: message.id,
+              messageText: inboundText,
+              receivedAt,
+              preloadedAccess,
+            }),
+          )
+          .catch((err) => {
+            console.warn('[lead-intel] hook failed (continuing):', err)
+          })
       : Promise.resolve(),
     typeof scheduleAiVoiceCallForEnquiry === 'function'
-      ? scheduleAiVoiceCallForEnquiry({
-          admin: supabaseAdmin(),
-          accountId,
-          contactId: contactRecord.id,
-          conversationId: conversation.id,
-          phoneNumber: contactRecord.phone,
-          contactName: contactRecord.name || identityDisplayName(identity) || 'WhatsApp Lead',
-          consentVerified: Boolean((contactRecord as { calling_consent?: boolean }).calling_consent),
-          consentSource: (contactRecord as { calling_consent_source?: string | null }).calling_consent_source ?? 'whatsapp_enquiry',
-          doNotCall: Boolean((contactRecord as { do_not_call?: boolean }).do_not_call),
-          enquiryAt: new Date(receivedAt),
-        }).catch((err) => {
-          console.warn('[ai-voice] enquiry schedule hook failed (continuing):', err)
-        })
+      ? getPostAiAccess()
+          .then((preloadedAccess) =>
+            scheduleAiVoiceCallForEnquiry({
+              admin: supabaseAdmin(),
+              accountId,
+              contactId: contactRecord.id,
+              conversationId: conversation.id,
+              phoneNumber: contactRecord.phone,
+              contactName:
+                contactRecord.name || identityDisplayName(identity) || 'WhatsApp Lead',
+              consentVerified: Boolean(
+                (contactRecord as { calling_consent?: boolean }).calling_consent,
+              ),
+              consentSource:
+                (contactRecord as { calling_consent_source?: string | null })
+                  .calling_consent_source ?? 'whatsapp_enquiry',
+              doNotCall: Boolean(
+                (contactRecord as { do_not_call?: boolean }).do_not_call,
+              ),
+              enquiryAt: new Date(receivedAt),
+              preloadedActive: preloadedAccess.active,
+            }),
+          )
+          .catch((err) => {
+            console.warn('[ai-voice] enquiry schedule hook failed (continuing):', err)
+          })
       : Promise.resolve(),
   ])
   } finally {
@@ -1368,6 +1493,7 @@ async function parseMessageContent(
   errorCode: number | null
   errorTitle: string | null
   errorDetails: string | null
+  preloadedAudioBuffer?: { buffer: Buffer; mimeType: string }
 }> {
   // getMediaUrl signature is (mediaId, accessToken) — earlier code had
   // the args swapped, so every verification hit an invalid Meta URL and
@@ -1388,7 +1514,8 @@ async function parseMessageContent(
   // attachment that expires.
   const verifyAndBuildUrl = async (
     mediaId: string,
-    fileName?: string | null
+    fileName?: string | null,
+    onBufferDownloaded?: (downloaded: { buffer: Buffer; mimeType: string }) => void,
   ): Promise<string | null> => {
     if (!accessToken) {
       return null
@@ -1407,6 +1534,7 @@ async function parseMessageContent(
           fileSize: info.fileSize,
           fileName,
           messageTimestamp: message.timestamp,
+          onBufferDownloaded,
         })
         if (mirrored) return mirrored
       }
@@ -1489,10 +1617,19 @@ async function parseMessageContent(
 
     case 'audio':
       if (message.audio?.id) {
+        let preloadedAudioBuffer: { buffer: Buffer; mimeType: string } | undefined
+        const mediaUrl = await verifyAndBuildUrl(
+          message.audio.id,
+          undefined,
+          (downloaded) => {
+            preloadedAudioBuffer = downloaded
+          },
+        )
         return {
           ...empty,
-          mediaUrl: await verifyAndBuildUrl(message.audio.id),
+          mediaUrl,
           mediaType: message.audio.mime_type,
+          preloadedAudioBuffer,
         }
       }
       return empty

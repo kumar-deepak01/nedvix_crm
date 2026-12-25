@@ -25,10 +25,22 @@
  */
 
 import { useEffect, useState } from "react";
+import dynamic from "next/dynamic";
 import { GitFork, List } from "lucide-react";
 
 import { FlowBuilder } from "./flow-builder";
-import { FlowCanvas } from "./flow-canvas";
+
+const FlowCanvas = dynamic(
+  () => import("./flow-canvas").then((m) => m.FlowCanvas),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-full min-h-[360px] items-center justify-center text-sm text-muted-foreground">
+        Loading flow canvas...
+      </div>
+    ),
+  },
+);
 import { FlowEditorProvider } from "./flow-editor-state";
 import { EditorHeader } from "./header";
 import { ValidationPanel } from "./validation-panel";

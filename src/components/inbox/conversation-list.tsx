@@ -40,6 +40,7 @@ interface ConversationListProps {
   conversations: Conversation[];
   onConversationsLoaded: (conversations: Conversation[]) => void;
   onLockedConversationsLoaded?: (locked: LockedConversation[]) => void;
+  onAgentsLoaded?: (agents: Record<string, string>) => void;
   /**
    * Increment to force the fetch effect below to refire. The parent
    * bumps this on realtime reconnect / tab visibility → visible so the
@@ -63,11 +64,12 @@ export function ConversationList({
   conversations,
   onConversationsLoaded,
   onLockedConversationsLoaded,
+  onAgentsLoaded,
   resyncToken = 0,
   initialFilter = "all",
 }: ConversationListProps) {
   const t = useTranslations("Inbox.conversationList");
-  const { accountRole } = useAuth();
+  const { accountId, accountRole } = useAuth();
   
   const FILTER_OPTIONS: { label: string; value: InboxFilter }[] = useMemo(() => [
     { label: t("filterAll"), value: "all" },
@@ -92,7 +94,14 @@ export function ConversationList({
   // Contact-based filters (issue #272). Tags use OR logic (a conversation
   // matches if its contact carries any selected tag), consistent with
   // Broadcast audience filtering. Company is an exact match on the field.
-  const [tags, setTags] = useState<Tag[]>([]);
+  const [tagsState, setTagsState] = useState<{ accountId: string | null; items: Tag[] }>({
+    accountId: null,
+    items: [],
+  });
+  const tags = useMemo(
+    () => (tagsState.accountId === accountId ? tagsState.items : []),
+    [tagsState, accountId],
+  );
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]);
   const [selectedCompany, setSelectedCompany] = useState<string | null>(null);
   const [agentNames, setAgentNames] = useState<Record<string, string>>({});
@@ -116,13 +125,18 @@ export function ConversationList({
   // older value — the very next render updates the ref for any
   // subsequent async completion.
   const onConversationsLoadedRef = useRef(onConversationsLoaded);
+  const onAgentsLoadedRef = useRef(onAgentsLoaded);
   useEffect(() => {
     onConversationsLoadedRef.current = onConversationsLoaded;
+    onAgentsLoadedRef.current = onAgentsLoaded;
   });
 
   useEffect(() => {
+    if (!accountId) return;
     const supabase = createClient();
     let cancelled = false;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setAgentNames({});
 
     (async () => {
       const [{ data, error }, { data: profileRows }, lockedRes] = await Promise.all([
@@ -150,6 +164,7 @@ export function ConversationList({
           if (p.user_id && p.full_name) map[p.user_id] = p.full_name;
         }
         setAgentNames(map);
+        onAgentsLoadedRef.current?.(map);
       }
 
       if (error) {
@@ -174,21 +189,24 @@ export function ConversationList({
     // `resyncToken` is included so the parent can force a refetch when
     // the realtime channel reconnects or the tab regains focus — catches
     // up on any events sent while the WS was disconnected or throttled.
-  }, [resyncToken, accountRole]);
+  }, [resyncToken, accountRole, accountId]);
 
-  // Tag definitions for the filter picker — loaded once so labels/colours
-  // stay stable regardless of which conversations happen to be loaded.
+  // Tag definitions for the filter picker — loaded per account so labels/colours
+  // stay isolated and stable across account switches.
   useEffect(() => {
+    if (!accountId) return;
     const supabase = createClient();
     let cancelled = false;
     (async () => {
       const { data } = await supabase.from("tags").select("*").order("name");
-      if (!cancelled && data) setTags(data as Tag[]);
+      if (!cancelled && data) {
+        setTagsState({ accountId, items: data as Tag[] });
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [accountId]);
 
   // Company options are derived from the loaded conversations — there's no
   // separate companies table, and only companies with a live conversation

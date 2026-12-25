@@ -73,14 +73,21 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: t('common.conversationNotFound') }, { status: 404 })
     }
 
-    const config = await loadAiConfig(supabase, accountId).catch((err) => {
-      // Decrypt failure — surface distinctly from "not configured".
-      console.error('[ai/draft] loadAiConfig error:', err)
-      throw new AiError(t('ai.storedKeyUndecryptable'), {
-        code: 'key_decrypt_failed',
-        status: 400,
-      })
-    })
+    const [configResult, messagesResult] = await Promise.allSettled([
+      loadAiConfig(supabase, accountId).catch((err) => {
+        // Decrypt failure — surface distinctly from "not configured".
+        console.error('[ai/draft] loadAiConfig error:', err)
+        throw new AiError(t('ai.storedKeyUndecryptable'), {
+          code: 'key_decrypt_failed',
+          status: 400,
+        })
+      }),
+      buildConversationContext(supabase, conversationId),
+    ])
+    if (configResult.status === 'rejected') {
+      throw configResult.reason
+    }
+    const config = configResult.value
     if (!config) {
       return NextResponse.json(
         {
@@ -91,7 +98,11 @@ export async function POST(request: Request) {
       )
     }
 
-    const messages = await buildConversationContext(supabase, conversationId)
+    if (messagesResult.status === 'rejected') {
+      throw messagesResult.reason
+    }
+    const messages = messagesResult.value
+
     // Nothing to draft from — a brand-new thread with no customer text
     // would otherwise produce a nonsensical reply-to-nothing.
     if (messages.length === 0) {
