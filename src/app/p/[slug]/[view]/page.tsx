@@ -2,7 +2,7 @@ import "@/components/workforce/employee-today.css";
 import "@/components/workforce/employee-sections.css";
 import { notFound } from "next/navigation";
 import { Personal } from "@/components/workforce/employee-portal";
-import { WorkforceRegisterLoader } from "@/components/workforce/workforce-register-loader";
+import { RegisterBoard } from "@/components/workforce/workforce";
 export const metadata = {
   title: "Employee portal",
   robots: { index: false, follow: false },
@@ -24,7 +24,7 @@ export default async function Portal({
   if (view === "attendance" && (await searchParams).hr === "1")
     return (
       <main className="wpage">
-        <WorkforceRegisterLoader slug={slug} mode="attendance" />
+        <RegisterBoard slug={slug} mode="attendance" />
       </main>
     );
   return <Personal key={slug} slug={slug} punch={view === "attendance"} />;

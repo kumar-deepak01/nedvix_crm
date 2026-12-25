@@ -27,9 +27,35 @@ import {
 } from "@/lib/workforce/month";
 import type { MonthlyProrationPolicy } from "@/lib/billing/types";
 import { formatMoney } from "@/lib/billing/calculations";
-import { clock, errorText, short, workforce } from "@/components/workforce/workforce-shared";
-export { clock, errorText, short, workforce } from "@/components/workforce/workforce-shared";
 import "./workforce.css";
+
+export async function workforce<T>(
+  op: string,
+  body: Record<string, unknown> = {},
+  signal?: AbortSignal,
+): Promise<T> {
+  const r = await fetch("/api/workforce", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...body, op }),
+    cache: "no-store",
+    signal,
+  });
+  if (op === "pdf" && r.ok) {
+    const url = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "salary-slip.pdf";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    return undefined as T;
+  }
+  const data = await r.json();
+  if (!r.ok) throw Error(data.error || "Request failed");
+  return data;
+}
+export const errorText = (e: unknown) =>
+  e instanceof Error ? e.message : "Unable to continue";
 type Config = {
   slug: string;
   active: boolean;
@@ -61,6 +87,21 @@ type Settings = {
   portal: Config | null;
   name: string;
 };
+export const short = (n: string) =>
+  n
+    .split(" ")
+    .slice(0, 2)
+    .map((v) => v[0])
+    .join("");
+
+export const clock = (v?: string | null, tz?: string) =>
+  v
+    ? new Date(v).toLocaleTimeString("en-IN", {
+        timeZone: tz,
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "â€”";
 type Edit = Pick<Day, "mark" | "hours" | "sessions" | "revision">;
 export function RegisterBoard({
   slug,
@@ -296,7 +337,7 @@ export function RegisterBoard({
             onClick={() =>
               void navigator.clipboard
                 .writeText(inv)
-                .then(() => setNotice("Copied · share privately"))
+                .then(() => setNotice("Copied Â· share privately"))
                 .catch(() => setError("Select and copy the link manually"))
             }
           >
@@ -312,10 +353,10 @@ export function RegisterBoard({
           </button>
         </div>
       )}
-      {!cfg && !error && <p>Loading workspace…</p>}
+      {!cfg && !error && <p>Loading workspaceâ€¦</p>}
       {cfg && mode === "portal" && cfg.owner && (
         <form key={p?.revision} onSubmit={configure} className="wbox">
-          <h2>{cfg.name} · Employee portal</h2>
+          <h2>{cfg.name} Â· Employee portal</h2>
           <div className="wrow">
             <label>
               Portal ID
@@ -460,14 +501,14 @@ export function RegisterBoard({
                 target="_blank"
                 rel="noreferrer"
               >
-                HR register ↗
+                HR register â†—
               </a>
               <a href={path + "/employee"} target="_blank" rel="noreferrer">
-                Employee dashboard ↗
+                Employee dashboard â†—
               </a>
               {p.self_service && (
                 <a href={path + "/attendance"} target="_blank" rel="noreferrer">
-                  Self check-in ↗
+                  Self check-in â†—
                 </a>
               )}
             </div>
@@ -488,7 +529,7 @@ export function RegisterBoard({
         >
           <h2>Delegate attendance</h2>
           <small>
-            Use the HR team member’s CRM profile UUID. Share the HR register
+            Use the HR team memberâ€™s CRM profile UUID. Share the HR register
             link with them. This permission does not grant salary access.
           </small>
           <div className="wrow">
@@ -573,13 +614,13 @@ export function RegisterBoard({
               <div className="wrow">
                 {Object.entries(labels).map(([v, l]) => (
                   <span key={v} className={"wt " + v}>
-                    {l} ·{" "}
+                    {l} Â·{" "}
                     {people.filter((m) => current(m.id)?.mark === v).length}
                   </span>
                 ))}
               </div>
             )}
-            {!reg && !error && <p>Loading employees…</p>}
+            {!reg && !error && <p>Loading employeesâ€¦</p>}
             {reg && !people.length && <p>No active employees found.</p>}
             {people.map((m) => {
               const d = current(m.id),
@@ -627,28 +668,28 @@ export function RegisterBoard({
                       {m.full_name}
                     </button>
                     <small>
-                      {m.employee_code} · {m.designation}
+                      {m.employee_code} Â· {m.designation}
                     </small>
                     {empSessions.length > 0 ? (
                       <small>
                         {empSessions
                           .map(
                             (s) =>
-                              `${clock(s.clock_in, cfg.timezone)}–${s.clock_out ? clock(s.clock_out, cfg.timezone) : "active"}${s.work_topic ? ` (${s.work_topic})` : ""}`,
+                              `${clock(s.clock_in, cfg.timezone)}â€“${s.clock_out ? clock(s.clock_out, cfg.timezone) : "active"}${s.work_topic ? ` (${s.work_topic})` : ""}`,
                           )
                           .join(", ")}{" "}
                         ({sumCompletedSessionHours(empSessions)}h)
                       </small>
                     ) : saved?.clock_in ? (
                       <small>
-                        {clock(saved.clock_in, cfg.timezone)} –{" "}
+                        {clock(saved.clock_in, cfg.timezone)} â€“{" "}
                         {clock(saved.clock_out, cfg.timezone)}
                       </small>
                     ) : null}
                     {empReport && (
                       <small>
                         Report: {empReport.content.slice(0, 140)}
-                        {empReport.content.length > 140 ? "…" : ""}
+                        {empReport.content.length > 140 ? "â€¦" : ""}
                       </small>
                     )}
                     {mode === "attendance" && openEmpSession && (
@@ -781,7 +822,7 @@ export function RegisterBoard({
                   value={histEmp}
                   onChange={(e) => setHistEmp(e.target.value)}
                 >
-                  <option value="">Select employee…</option>
+                  <option value="">Select employeeâ€¦</option>
                   {reg.staff.map((m) => (
                     <option key={m.id} value={m.id}>
                       {m.full_name} ({m.employee_code})
@@ -803,7 +844,7 @@ export function RegisterBoard({
                   onChange={(e) => setHistTo(e.target.value)}
                 />
               </div>
-              {histBusy && <p>Loading history…</p>}
+              {histBusy && <p>Loading historyâ€¦</p>}
               {!histBusy && histData && (
                 <>
                   {enumerateDatesDesc(histFrom, histTo).map((dt) => {
@@ -815,11 +856,11 @@ export function RegisterBoard({
                     return (
                       <div key={dt} className="wrow person">
                         <div>
-                          <b>{dt}</b> ·{" "}
+                          <b>{dt}</b> Â·{" "}
                           <span className={"wt " + (dayRow?.mark || "missing")}>
                             {dayRow ? labels[dayRow.mark] : "Unmarked"}
                           </span>{" "}
-                          · <small>{hrs}h actual / {payHrs}h payable</small>
+                          Â· <small>{hrs}h actual / {payHrs}h payable</small>
                           {dSess.length > 0 && (
                             <div>
                               <small>
@@ -827,7 +868,7 @@ export function RegisterBoard({
                                 {dSess
                                   .map(
                                     (s) =>
-                                      `#${s.session_number} ${clock(s.clock_in, cfg.timezone)}–${s.clock_out ? clock(s.clock_out, cfg.timezone) : "active"}${s.work_topic ? ` (${s.work_topic})` : ""}`,
+                                      `#${s.session_number} ${clock(s.clock_in, cfg.timezone)}â€“${s.clock_out ? clock(s.clock_out, cfg.timezone) : "active"}${s.work_topic ? ` (${s.work_topic})` : ""}`,
                                   )
                                   .join(" | ")}
                               </small>

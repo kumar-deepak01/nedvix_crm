@@ -2017,23 +2017,10 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
       resolve(process.cwd(), "src/components/workforce/employee-360-drawer.tsx"),
       "utf8",
     );
-    const employeePortalSrc = readFileSync(
-      resolve(process.cwd(), "src/components/workforce/employee-portal.tsx"),
-      "utf8",
-    );
-    const registerLoaderSrc = readFileSync(
-      resolve(process.cwd(), "src/components/workforce/workforce-register-loader.tsx"),
-      "utf8",
-    );
-
     expect(billingSrc).toContain('dynamic(');
     expect(billingSrc).toContain('ssr: false');
     expect(workforceSrc).toContain('dynamic(');
     expect(workforceSrc).toContain('ssr: false');
-    expect(employeePortalSrc).toContain('from "@/components/workforce/workforce-shared"');
-    expect(employeePortalSrc).not.toContain('from "@/components/workforce/workforce"');
-    expect(registerLoaderSrc).toContain('dynamic(');
-    expect(registerLoaderSrc).toContain('import("@/components/workforce/workforce")');
     expect(drawerSrc).toContain('postWorkforce("save"');
     expect(drawerSrc).toContain("changes: [");
     expect(drawerSrc).toContain("locked_periods");

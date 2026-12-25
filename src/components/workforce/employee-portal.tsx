@@ -29,7 +29,7 @@ import {
   errorText,
   short,
   workforce,
-} from "@/components/workforce/workforce-shared";
+} from "@/components/workforce/workforce";
 
 function formatDurationSeconds(sec: number): string {
   const s = Math.max(0, Math.floor(sec));
@@ -789,7 +789,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       {notice && <p role="status">{notice}</p>}
       {!me ? (
         busy ? (
-          <p>Opening portal…</p>
+          <p>Opening portalÃ¢â‚¬Â¦</p>
         ) : (
           <form
             className="wbox login"
@@ -803,7 +803,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
               });
             }}
           >
-            <small>{slug.toUpperCase()} · EMPLOYEE PORTAL</small>
+            <small>{slug.toUpperCase()} Ã‚· EMPLOYEE PORTAL</small>
             <h1>{invite ? "Activate your login" : "Welcome back"}</h1>
             <label>
               Employee ID or email
@@ -1098,7 +1098,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                         </div>
                         <span className="emp-section-meta">
                           {todaySessions.length}{" "}
-                          {todaySessions.length === 1 ? "slot" : "slots"} ·{" "}
+                          {todaySessions.length === 1 ? "slot" : "slots"} Ã‚·{" "}
                           {
                             todaySessions.filter(
                               (session) => session.status === "completed",
