@@ -54,6 +54,7 @@ const fields =
   "work_date,employee_id,mark,revision,hours,actual_hours,payable_hours,sessions,clock_in,clock_out";
 const sessionFields =
   "id,work_date,employee_id,session_number,work_topic,clock_in,clock_out,scheduled_end_at,auto_checkout_at,duration_seconds,payable_seconds,checkout_method,source,status";
+const sessionFieldsWithReport = `${sessionFields},work_report,work_report_updated_at`;
 const reportFields =
   "id,work_date,employee_id,content,submitted_by_type,created_at,updated_at";
 function parseBoundedRange(fromRaw: unknown, toRaw: unknown) {
@@ -819,6 +820,28 @@ export async function POST(req: NextRequest) {
         },
       });
     }
+    if (op === "slot_report") {
+      const sessionId = id.parse(b.session_id);
+      const content = z.string().trim().min(1).max(4000).parse(b.content);
+      const { data, error } = await db.rpc("workforce_save_slot_report", {
+        a,
+        e,
+        h: hash,
+        p_session_id: sessionId,
+        p_report: content,
+      });
+      if (error) {
+        if (error.code === "42883") {
+          return deny(
+            "Slot-level work reports require migration 097 to be applied.",
+            409,
+          );
+        }
+        const mapped = mapPunchError(error);
+        return deny(mapped.message, mapped.status);
+      }
+      return json({ ok: true, ...((data as Record<string, unknown>) ?? {}) });
+    }
     if (op === "report") {
       const content = z.string().trim().min(1).max(4000).parse(b.content);
       const reportDate = b.date ? day.parse(b.date) : null;
@@ -934,7 +957,7 @@ export async function POST(req: NextRequest) {
         .lte("work_date", m + "-" + period(m).length),
       db
         .from("workforce_sessions")
-        .select(sessionFields)
+        .select(sessionFieldsWithReport)
         .eq("account_id", a)
         .eq("employee_id", e)
         .gte("work_date", m + "-01")
@@ -964,7 +987,22 @@ export async function POST(req: NextRequest) {
         .eq("pay_month", mMonth)
         .in("status", ["paid", "issued"]),
     ]);
-    if (days.error || monthSessions.error || openSession.error || monthReports.error || history.error)
+    let sessionsRes: {
+      data: unknown[] | null;
+      error: { code?: string; message?: string } | null;
+    } = monthSessions;
+    if (sessionsRes.error?.code === "42703") {
+      sessionsRes = await db
+        .from("workforce_sessions")
+        .select(sessionFields)
+        .eq("account_id", a)
+        .eq("employee_id", e)
+        .gte("work_date", m + "-01")
+        .lte("work_date", m + "-" + period(m).length)
+        .neq("status", "cancelled")
+        .order("clock_in", { ascending: true });
+    }
+    if (days.error || sessionsRes.error || openSession.error || monthReports.error || history.error)
       throw Error();
     return json({
       name: org.accountName,
@@ -973,7 +1011,7 @@ export async function POST(req: NextRequest) {
       timezone: org.timezone,
       date,
       days: days.data,
-      sessions: monthSessions.data ?? [],
+      sessions: sessionsRes.data ?? [],
       active_session: openSession.data ?? null,
       work_reports: monthReports.data ?? [],
       history: history.data,

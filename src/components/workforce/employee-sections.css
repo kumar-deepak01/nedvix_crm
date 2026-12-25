@@ -7,17 +7,18 @@
   --emp-orange: #ea580c;
   --emp-button: #c2410c;
   width: 100%;
-  max-width: 1480px;
+  max-width: none;
   min-height: 100dvh;
   margin: 0 auto;
-  padding: 12px clamp(14px, 2.6vw, 36px)
+  padding: 14px clamp(16px, 2.5vw, 32px)
     calc(84px + env(safe-area-inset-bottom, 0px));
   background: var(--emp-page);
   color: var(--emp-text);
 }
 .emp-shell-sections .emp-topbar {
   min-height: 60px;
-  padding: 4px 0 12px;
+  padding: 4px 0 14px;
+  margin-bottom: 16px;
   border-bottom: 1px solid var(--emp-border);
 }
 .emp-shell-sections .emp-brand {
@@ -45,6 +46,9 @@
 }
 .emp-shell-sections .emp-tabs-desktop {
   gap: 6px;
+  margin: 0;
+  border: 0;
+  padding: 0;
 }
 .emp-shell-sections .emp-tabs-desktop button,
 .emp-shell-sections .emp-topbar > button {

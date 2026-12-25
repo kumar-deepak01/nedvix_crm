@@ -13,6 +13,7 @@ import {
   computeDailyEarningsSummary,
   computeMonthlyEarningsBreakdown,
   enumerateDatesDesc,
+  isDateLockedBySlip,
   labels,
   monthSummary,
   period,
@@ -199,6 +200,11 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
     [revealedProfile, setRevealedProfile] =
       useState<EmployeeProfileData | null>(null),
     [profileBusy, setProfileBusy] = useState(false),
+    [slotReportDrafts, setSlotReportDrafts] = useState<Record<string, string>>(
+      {},
+    ),
+    [editingSlotId, setEditingSlotId] = useState<string | null>(null),
+    [savingSlotId, setSavingSlotId] = useState<string | null>(null),
     rangeAbortRef = useRef<AbortController | null>(null),
     slipsAbortRef = useRef<AbortController | null>(null),
     profileAbortRef = useRef<AbortController | null>(null),
@@ -232,6 +238,11 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       if (n === seq.current) setBusy(false);
     }
   }
+  useEffect(() => {
+    if (typeof window !== "undefined" && "serviceWorker" in navigator) {
+      void navigator.serviceWorker.register("/sw.js").catch(() => {});
+    }
+  }, []);
   useEffect(() => {
     setTab("today");
     setSlipsPage({ items: [], hasMore: false, loaded: false, loading: false });
@@ -486,6 +497,51 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       if (!ac.signal.aborted) setProfileBusy(false);
     }
   }
+  async function handleSaveSlotReport(sessionId: string) {
+    if (!me || savingSlotId) return;
+    const existing = (me.sessions ?? []).find((s) => s.id === sessionId);
+    const content = (
+      slotReportDrafts[sessionId] ??
+      existing?.work_report ??
+      ""
+    ).trim();
+    if (!content) {
+      setError("Please enter what work was done in this slot before saving.");
+      return;
+    }
+    setSavingSlotId(sessionId);
+    setError("");
+    setNotice("");
+    try {
+      const res = await workforce<{ session?: WorkingSession }>(
+        "slot_report",
+        { slug, session_id: sessionId, content },
+      );
+      if (res.session) {
+        const updated = res.session;
+        setMe((prev) =>
+          prev
+            ? {
+                ...prev,
+                sessions: (prev.sessions ?? []).map((s) =>
+                  s.id === updated.id ? { ...s, ...updated } : s,
+                ),
+                active_session:
+                  prev.active_session?.id === updated.id
+                    ? { ...prev.active_session, ...updated }
+                    : prev.active_session,
+              }
+            : prev,
+        );
+      }
+      setEditingSlotId(null);
+      setNotice("Slot work report saved");
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setSavingSlotId(null);
+    }
+  }
   useEffect(() => {
     if (!me || tab !== "salary" || slipsPage.loaded || slipsPage.loading) {
       return;
@@ -585,18 +641,9 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
         me.employee.salary_type === "per_session" ||
         (me.sessions ?? []).length > 0),
     ),
-    lockedSlipForMonth = (ym: string) => {
-      const y = Number(ym.slice(0, 4));
-      const m = Number(ym.slice(5, 7));
+    lockedSlipForDate = (dateStr: string) => {
       const pool = [...(me?.history ?? []), ...slipsPage.items];
-      return (
-        pool.find(
-          (s) =>
-            s.pay_year === y &&
-            s.pay_month === m &&
-            (s.status === "issued" || s.status === "paid"),
-        ) ?? null
-      );
+      return isDateLockedBySlip(dateStr, pool);
     },
     switchTab = (next: EmployeeDashboardTab) => {
       tabScrollRef.current[tab] =
@@ -607,13 +654,12 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
         requestAnimationFrame(() => window.scrollTo(0, y));
       }
     };
-  const todayMonth = me ? me.date.slice(0, 7) : "";
-  const todayLockedSlip = todayMonth ? lockedSlipForMonth(todayMonth) : null;
-  const checkoutMonth = activeSession
-    ? activeSession.work_date.slice(0, 7)
-    : todayMonth;
-  const checkoutLockedSlip = checkoutMonth
-    ? lockedSlipForMonth(checkoutMonth)
+  const todayLockedSlip = me ? lockedSlipForDate(me.date) : null;
+  const checkoutDate = activeSession
+    ? activeSession.work_date
+    : (me?.date ?? "");
+  const checkoutLockedSlip = checkoutDate
+    ? lockedSlipForDate(checkoutDate)
     : null;
   const beforeJoiningToday = Boolean(me && joinDate && me.date < joinDate);
   const selectedDates = me
@@ -789,7 +835,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
       {notice && <p role="status">{notice}</p>}
       {!me ? (
         busy ? (
-          <p>Opening portalÃ¢â‚¬Â¦</p>
+          <p>Opening portal…</p>
         ) : (
           <form
             className="wbox login"
@@ -803,7 +849,7 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
               });
             }}
           >
-            <small>{slug.toUpperCase()} Ã‚· EMPLOYEE PORTAL</small>
+            <small>{slug.toUpperCase()} · EMPLOYEE PORTAL</small>
             <h1>{invite ? "Activate your login" : "Welcome back"}</h1>
             <label>
               Employee ID or email
@@ -856,6 +902,29 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                   </small>
                 </div>
               </div>
+              <nav
+                className="emp-tabs-desktop"
+                aria-label="Employee portal sections"
+              >
+                {(
+                  [
+                    ["today", "Today"],
+                    ["attendance", "Attendance & Reports"],
+                    ["salary", "Salary"],
+                    ["profile", "Profile"],
+                  ] as const
+                ).map(([k, label]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className={tab === k ? "wmain" : ""}
+                    aria-current={tab === k ? "page" : undefined}
+                    onClick={() => switchTab(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </nav>
               <button
                 type="button"
                 onClick={() => void act("logout")}
@@ -864,30 +933,6 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                 Sign out
               </button>
             </header>
-
-            <nav
-              className="emp-tabs-desktop"
-              aria-label="Employee portal sections"
-            >
-              {(
-                [
-                  ["today", "Today"],
-                  ["attendance", "Attendance & Reports"],
-                  ["salary", "Salary"],
-                  ["profile", "Profile"],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={tab === k ? "wmain" : ""}
-                  aria-current={tab === k ? "page" : undefined}
-                  onClick={() => switchTab(k)}
-                >
-                  {label}
-                </button>
-              ))}
-            </nav>
 
             {tab === "today" && (
               <section className="emp-today-layout">
@@ -1093,72 +1138,180 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                     <section className="wbox emp-slots-panel">
                       <div className="emp-section-heading">
                         <div>
-                          <p className="emp-eyebrow">Attendance</p>
-                          <h2>Today&apos;s slots</h2>
+                          <h2>Today&apos;s slots &amp; reports</h2>
                         </div>
                         <span className="emp-section-meta">
-                          {todaySessions.length}{" "}
-                          {todaySessions.length === 1 ? "slot" : "slots"} Ã‚·{" "}
                           {
-                            todaySessions.filter(
-                              (session) => session.status === "completed",
+                            todaySessions.filter((s) =>
+                              Boolean(s.work_report?.trim()),
                             ).length
                           }{" "}
-                          completed
+                          saved ·{" "}
+                          {
+                            todaySessions.filter(
+                              (s) => !s.work_report?.trim(),
+                            ).length
+                          }{" "}
+                          pending
                         </span>
                       </div>
                       <div className="emp-slot-list">
-                        {todaySessions.map((session) => {
-                          const payableSeconds = sessionPayableSeconds(session);
-                          const isActive =
-                            session.status === "active" && !session.clock_out;
-                          return (
-                            <article
-                              className={
-                                "emp-slot-card" + (isActive ? " is-active" : "")
-                              }
-                              key={session.id}
-                            >
-                              <span className="emp-slot-number">
-                                {session.session_number}
-                              </span>
-                              <div className="emp-slot-main">
-                                <div className="emp-slot-title-row">
-                                  <b>
-                                    {session.work_topic || "Attendance slot"}
-                                  </b>
-                                  <span
-                                    className={
-                                      "emp-slot-state" +
-                                      (isActive ? " active" : "")
-                                    }
-                                  >
-                                    {isActive ? "Active" : "Completed"}
+                        {[...todaySessions]
+                          .sort((a, b) => b.session_number - a.session_number)
+                          .map((session) => {
+                            const payableSeconds =
+                              sessionPayableSeconds(session);
+                            const isActive =
+                              session.status === "active" && !session.clock_out;
+                            const hasSavedReport = Boolean(
+                              session.work_report?.trim(),
+                            );
+                            const isEditing =
+                              !hasSavedReport || editingSlotId === session.id;
+                            const draftVal =
+                              slotReportDrafts[session.id] ??
+                              session.work_report ??
+                              "";
+                            const slotLocked = Boolean(
+                              lockedSlipForDate(session.work_date),
+                            );
+                            return (
+                              <article
+                                className={
+                                  "emp-slot-card" +
+                                  (isActive ? " is-active" : "")
+                                }
+                                key={session.id}
+                              >
+                                <div className="emp-slot-header">
+                                  <span className="emp-slot-number">
+                                    {session.session_number}
                                   </span>
+                                  <div className="emp-slot-main">
+                                    <div className="emp-slot-title-row">
+                                      <b>
+                                        {session.work_topic ||
+                                          "Attendance slot"}
+                                      </b>
+                                      <span
+                                        className={
+                                          "emp-slot-state" +
+                                          (isActive
+                                            ? " active"
+                                            : hasSavedReport
+                                              ? " saved"
+                                              : "")
+                                        }
+                                      >
+                                        {isActive
+                                          ? "• Active"
+                                          : hasSavedReport
+                                            ? "✓ Report saved"
+                                            : "Completed"}
+                                      </span>
+                                    </div>
+                                    <small>
+                                      {clock(session.clock_in, me.timezone)} –{" "}
+                                      {session.clock_out
+                                        ? clock(session.clock_out, me.timezone)
+                                        : "now"}
+                                      {isActive
+                                        ? " · Running"
+                                        : " · Payable " +
+                                          Math.round(payableSeconds / 60) +
+                                          "m"}
+                                      {session.checkout_method === "auto"
+                                        ? " · Auto checkout"
+                                        : ""}
+                                    </small>
+                                  </div>
                                 </div>
-                                <small>
-                                  {clock(session.clock_in, me.timezone)} -{" "}
-                                  {session.clock_out
-                                    ? clock(session.clock_out, me.timezone)
-                                    : "now"}
-                                  {isActive
-                                    ? " - Running"
-                                    : " - " +
-                                      Math.round(payableSeconds / 60) +
-                                      "m payable"}
-                                  {session.checkout_method === "auto"
-                                    ? " - Auto checkout"
-                                    : ""}
-                                </small>
-                              </div>
-                            </article>
-                          );
-                        })}
+                                {me.work_reports_enabled !== false && (
+                                  <div className="emp-slot-report-box">
+                                    <small className="emp-slot-report-label">
+                                      Slot {session.session_number} work report
+                                    </small>
+                                    {isEditing ? (
+                                      <form
+                                        onSubmit={(e) => {
+                                          e.preventDefault();
+                                          void handleSaveSlotReport(session.id);
+                                        }}
+                                      >
+                                        <textarea
+                                          rows={2}
+                                          maxLength={4000}
+                                          disabled={slotLocked}
+                                          aria-label={`Slot ${session.session_number} work report`}
+                                          placeholder="Is slot me kya hua?"
+                                          value={draftVal}
+                                          onChange={(e) =>
+                                            setSlotReportDrafts((prev) => ({
+                                              ...prev,
+                                              [session.id]: e.target.value,
+                                            }))
+                                          }
+                                        />
+                                        <div className="emp-slot-report-actions">
+                                          {hasSavedReport && (
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setEditingSlotId(null)
+                                              }
+                                            >
+                                              Cancel
+                                            </button>
+                                          )}
+                                          <button
+                                            type="submit"
+                                            className="wmain"
+                                            disabled={
+                                              slotLocked ||
+                                              savingSlotId === session.id
+                                            }
+                                          >
+                                            {savingSlotId === session.id
+                                              ? "Saving…"
+                                              : `Save slot ${session.session_number} report`}
+                                          </button>
+                                        </div>
+                                      </form>
+                                    ) : (
+                                      <>
+                                        <p className="emp-slot-report-text">
+                                          {session.work_report}
+                                        </p>
+                                        {!slotLocked && (
+                                          <div className="emp-slot-report-actions">
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                setSlotReportDrafts((prev) => ({
+                                                  ...prev,
+                                                  [session.id]:
+                                                    session.work_report ?? "",
+                                                }));
+                                                setEditingSlotId(session.id);
+                                              }}
+                                            >
+                                              Edit report
+                                            </button>
+                                          </div>
+                                        )}
+                                      </>
+                                    )}
+                                  </div>
+                                )}
+                              </article>
+                            );
+                          })}
                       </div>
                     </section>
                   )}
 
-                  {me.work_reports_enabled !== false && (
+                  {me.work_reports_enabled !== false &&
+                    todaySessions.length === 0 && (
                     <section className="wbox emp-daily-report">
                       <div className="emp-section-heading">
                         <div>
@@ -1571,6 +1724,12 @@ export function Personal({ slug, punch }: { slug: string; punch: boolean }) {
                                                       " checkout"
                                                     : ""}
                                                 </small>
+                                                {session.work_report && (
+                                                  <small className="emp-history-slot-report">
+                                                    Work report:{" "}
+                                                    {session.work_report}
+                                                  </small>
+                                                )}
                                               </div>
                                               <strong>
                                                 {Math.round(

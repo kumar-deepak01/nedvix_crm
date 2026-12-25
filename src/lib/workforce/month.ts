@@ -36,7 +36,34 @@ export type WorkingSession = {
   checkout_method?: "manual" | "auto" | "admin" | null;
   source: "self" | "admin";
   status: "active" | "completed" | "incomplete" | "cancelled";
+  work_report?: string | null;
+  work_report_updated_at?: string | null;
 };
+export function isDateLockedBySlip<
+  T extends {
+    pay_month: number;
+    pay_year: number;
+    status: string;
+    issue_date?: string | null;
+    period_end?: string | null;
+    slip_number?: string;
+  },
+>(dateStr: string, slips: T[]): T | null {
+  const y = Number(dateStr.slice(0, 4));
+  const m = Number(dateStr.slice(5, 7));
+  if (!Number.isFinite(y) || !Number.isFinite(m)) return null;
+  const monthEnd = `${dateStr.slice(0, 7)}-${String(period(dateStr.slice(0, 7)).length).padStart(2, "0")}`;
+  return (
+    slips.find((s) => {
+      if (s.pay_year !== y || s.pay_month !== m) return false;
+      if (s.status !== "issued" && s.status !== "paid") return false;
+      const coverageEnd =
+        s.period_end ??
+        (s.issue_date && s.issue_date < monthEnd ? s.issue_date : monthEnd);
+      return dateStr <= coverageEnd;
+    }) ?? null
+  );
+}
 export function sessionActualSeconds(
   s: Pick<WorkingSession, "clock_in" | "clock_out" | "duration_seconds" | "status">,
 ): number {

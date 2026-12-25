@@ -2029,4 +2029,67 @@ describe("Phase 5: Production Readiness, Exact Salary Table & Bundle Isolation",
     expect(drawerSrc).toContain("100dvh");
     expect(drawerSrc).toContain("motion-reduce:transition-none");
   });
+
+  it("verifies partial-month payroll lock (SAL-1001/1002), op=slot_report RPC, and migration 097 security", async () => {
+    const { isDateLockedBySlip } = await import("./month");
+    const { readFileSync } = await import("node:fs");
+    const { resolve } = await import("node:path");
+
+    const midMonthSlips = [
+      {
+        slip_number: "SAL-1001",
+        pay_month: 12,
+        pay_year: 2026,
+        issue_date: "2026-12-24",
+        status: "paid",
+      },
+    ];
+    expect(isDateLockedBySlip("2026-12-24", midMonthSlips)?.slip_number).toBe(
+      "SAL-1001",
+    );
+    expect(isDateLockedBySlip("2026-12-10", midMonthSlips)?.slip_number).toBe(
+      "SAL-1001",
+    );
+    expect(isDateLockedBySlip("2026-12-25", midMonthSlips)).toBeNull();
+    expect(isDateLockedBySlip("2026-12-26", midMonthSlips)).toBeNull();
+
+    const fullMonthSlips = [
+      {
+        slip_number: "SAL-1009",
+        pay_month: 12,
+        pay_year: 2026,
+        issue_date: "2026-12-31",
+        status: "issued",
+      },
+    ];
+    expect(isDateLockedBySlip("2026-12-26", fullMonthSlips)?.slip_number).toBe(
+      "SAL-1009",
+    );
+    expect(isDateLockedBySlip("2026-12-31", fullMonthSlips)?.slip_number).toBe(
+      "SAL-1009",
+    );
+
+    const mig097 = readFileSync(
+      resolve(
+        process.cwd(),
+        "supabase/migrations/097_workforce_slot_reports_and_period_locks.sql",
+      ),
+      "utf8",
+    );
+    expect(mig097).toContain("workforce_is_date_locked");
+    expect(mig097).toContain("workforce_save_slot_report");
+    expect(mig097).toContain(
+      "revoke all on function public.workforce_save_slot_report(uuid,uuid,text,uuid,text) from public, anon, authenticated",
+    );
+    expect(mig097).toContain(
+      "grant execute on function public.workforce_save_slot_report(uuid,uuid,text,uuid,text) to service_role",
+    );
+
+    const portalSrc = readFileSync(
+      resolve(process.cwd(), "src/components/workforce/employee-portal.tsx"),
+      "utf8",
+    );
+    expect(portalSrc).toContain("slot_report");
+    expect(portalSrc).toContain("/sw.js");
+  });
 });

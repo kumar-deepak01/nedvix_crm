@@ -4,7 +4,13 @@ import { notFound } from "next/navigation";
 import { Personal } from "@/components/workforce/employee-portal";
 import { RegisterBoard } from "@/components/workforce/workforce";
 export const metadata = {
-  title: "Employee portal",
+  title: "Employee portal · NEDVIX",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "default" as const,
+    title: "NEDVIX Employee",
+  },
   robots: { index: false, follow: false },
   referrer: "no-referrer" as const,
 };
