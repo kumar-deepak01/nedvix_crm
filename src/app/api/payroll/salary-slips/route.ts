@@ -173,20 +173,34 @@ export async function POST(request: Request) {
         { status: 500 },
       );
     }
+    let reviewedAttendance: {
+      month: string;
+      revSum: number;
+      sessCount: number;
+    } | null = null;
     if(input.attendance_review){
       const m=input.pay_year+"-"+String(input.pay_month).padStart(2,"0");
-      const [p,days]=await Promise.all([
+      await adminDb.rpc("workforce_reconcile_expired_sessions",{a:ctx.accountId,e:input.employee_id});
+      const [p,days,sessions]=await Promise.all([
         adminDb.from("workforce_portals").select("weekly_off").eq("account_id",ctx.accountId).eq("active",true).single(),
         adminDb.from("workforce_days").select("*").eq("account_id",ctx.accountId).eq("employee_id",input.employee_id)
           .gte("work_date",m+"-01").lte("work_date",m+"-"+period(m).length),
+        adminDb.from("workforce_sessions").select("id,work_date,employee_id,session_number,work_topic,clock_in,clock_out,scheduled_end_at,auto_checkout_at,duration_seconds,payable_seconds,checkout_method,source,status")
+          .eq("account_id",ctx.accountId).eq("employee_id",input.employee_id)
+          .gte("work_date",m+"-01").lte("work_date",m+"-"+period(m).length).neq("status","cancelled"),
       ]);
-      if(!p.data || days.error || employee.status!=="active")return NextResponse.json({error:"Check employee and portal access"},{status:409});
-      const r=monthSummary(m,p.data.weekly_off,employee,days.data,org.settings.monthly_proration_policy??"calendar_days");
+      if(!p.data || days.error || sessions.error || employee.status!=="active")return NextResponse.json({error:"Check employee and portal access"},{status:409});
+      const r=monthSummary(m,p.data.weekly_off,employee,days.data,org.settings.monthly_proration_policy??"calendar_days",sessions.data??[]);
       if(r.blocked||input.attendance_review!==JSON.stringify({employee:input.employee_id,summary:r})||
         input.paid_days!==r.paid||input.working_days!==r.working||input.rate_used!==r.rate||
         input.salary_type!==r.type||input.lwp_days||input.half_days||input.paid_leave_days||
         input.hours_worked!==r.hours||input.sessions_count!==r.sessions||earnings[0]?.amount!==r.base)
         return NextResponse.json({error:"Attendance or salary changed. Import the register again."},{status:409});
+      reviewedAttendance = {
+        month: m,
+        revSum: (days.data ?? []).reduce((sum, d) => sum + Number((d as { revision?: number }).revision || 0), 0),
+        sessCount: (sessions.data ?? []).length,
+      };
     }
     const bank = (employee.bank_details ?? {}) as Record<string, string | undefined>;
     const employeeSnapshot = {
@@ -202,45 +216,56 @@ export async function POST(request: Request) {
     const nowIso = new Date().toISOString();
     const status = input.mode === "draft" ? "draft" : "issued";
 
-    const { data: slip, error: slipErr } = await adminDb
-      .from("payroll_salary_slips")
-      .insert({
-        account_id: ctx.accountId,
-        employee_id: input.employee_id,
-        slip_number: String(slipNumber),
-        idempotency_key: input.idempotency_key ?? null,
-        pay_month: input.pay_month,
-        pay_year: input.pay_year,
-        issue_date: input.issue_date,
-        working_days: input.working_days,
-        paid_days: input.paid_days,
-        lwp_days: input.lwp_days,
-        overtime_hours: input.overtime_hours,
-        salary_type: input.salary_type ?? employee.salary_type ?? "fixed_monthly",
-        rate_used: input.rate_used ?? employee.salary_rate ?? employee.basic_salary ?? 0,
-        hours_worked: input.hours_worked ?? 0,
-        sessions_count: input.sessions_count ?? 0,
-        half_days: input.half_days ?? 0,
-        paid_leave_days: input.paid_leave_days ?? 0,
-        commission_amount: input.commission_amount ?? 0,
-        overtime_amount: input.overtime_amount ?? 0,
-        advance_deduction: input.advance_deduction ?? 0,
-        gross_earnings: totals.gross_earnings,
-        total_deductions: totals.total_deductions,
-        net_pay: totals.net_pay,
-        status,
-        payment_method: input.payment_method,
-        payment_date: input.payment_date ?? null,
-        payment_reference: input.payment_reference ?? null,
-        notes: input.notes ?? null,
-        employee_snapshot: employeeSnapshot,
-        branding_snapshot: org.snapshot,
-        issued_at: status === "issued" ? nowIso : null,
-        created_by: ctx.userId,
-        updated_by: ctx.userId,
-      })
-      .select("*")
-      .single();
+    const slipPayload = {
+      account_id: ctx.accountId,
+      employee_id: input.employee_id,
+      slip_number: String(slipNumber),
+      idempotency_key: input.idempotency_key ?? null,
+      pay_month: input.pay_month,
+      pay_year: input.pay_year,
+      issue_date: input.issue_date,
+      working_days: input.working_days,
+      paid_days: input.paid_days,
+      lwp_days: input.lwp_days,
+      overtime_hours: input.overtime_hours,
+      salary_type: input.salary_type ?? employee.salary_type ?? "fixed_monthly",
+      rate_used: input.rate_used ?? employee.salary_rate ?? employee.basic_salary ?? 0,
+      hours_worked: input.hours_worked ?? 0,
+      sessions_count: input.sessions_count ?? 0,
+      half_days: input.half_days ?? 0,
+      paid_leave_days: input.paid_leave_days ?? 0,
+      commission_amount: input.commission_amount ?? 0,
+      overtime_amount: input.overtime_amount ?? 0,
+      advance_deduction: input.advance_deduction ?? 0,
+      gross_earnings: totals.gross_earnings,
+      total_deductions: totals.total_deductions,
+      net_pay: totals.net_pay,
+      status,
+      payment_method: input.payment_method,
+      payment_date: input.payment_date ?? null,
+      payment_reference: input.payment_reference ?? null,
+      notes: input.notes ?? null,
+      employee_snapshot: employeeSnapshot,
+      branding_snapshot: org.snapshot,
+      issued_at: status === "issued" ? nowIso : null,
+      created_by: ctx.userId,
+      updated_by: ctx.userId,
+    };
+
+    const { data: slip, error: slipErr } = reviewedAttendance
+      ? await adminDb.rpc("workforce_insert_slip_checked", {
+          a: ctx.accountId,
+          e: input.employee_id,
+          m: reviewedAttendance.month,
+          p_expected_rev_sum: reviewedAttendance.revSum,
+          p_expected_sess_count: reviewedAttendance.sessCount,
+          p_slip: slipPayload,
+        })
+      : await adminDb
+          .from("payroll_salary_slips")
+          .insert(slipPayload)
+          .select("*")
+          .single();
 
     if (slipErr || !slip) {
       const msg =

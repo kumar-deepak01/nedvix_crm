@@ -1,5 +1,15 @@
 "use client";
+import dynamic from "next/dynamic";
 import { RegisterBoard } from "@/components/workforce/workforce";
+import type { Employee360Seed } from "@/components/workforce/employee-360-drawer";
+
+const Employee360Drawer = dynamic(
+  () =>
+    import("@/components/workforce/employee-360-drawer").then(
+      (m) => m.Employee360Drawer,
+    ),
+  { ssr: false },
+);
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -210,6 +220,8 @@ export default function BillingAndPayrollPage() {
   const [slipModalOpen, setSlipModalOpen] = useState(false);
   const [editingSlip, setEditingSlip] = useState<Partial<PayrollSalarySlip> | null>(null);
   const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [employee360Target, setEmployee360Target] =
+    useState<Employee360Seed | null>(null);
 
   const canBilling = permissions.includes("billing.view");
   const canCreateInvoice = permissions.includes("billing.create");
@@ -359,7 +371,7 @@ export default function BillingAndPayrollPage() {
           );
         }
         if (
-          targetTab === "salary_slips" &&
+          (targetTab === "salary_slips" || targetTab === "payments") &&
           (forceRefresh || !loadedResourcesRef.current.slips)
         ) {
           loadedResourcesRef.current.slips = true;
@@ -399,6 +411,7 @@ export default function BillingAndPayrollPage() {
 
     setLoading(true);
     setAccessError(null);
+    setEmployee360Target(null);
     loadedResourcesRef.current = {
       items: false,
       payments: false,
@@ -872,7 +885,11 @@ export default function BillingAndPayrollPage() {
       </div>
 
       {(tab==="attendance" || tab==="portal") && permissions.includes("attendance.manage") && (
-        <RegisterBoard key={tab+settings?.account_id} mode={tab}/>
+        <RegisterBoard
+          key={tab + settings?.account_id}
+          mode={tab}
+          onSelectEmployee={setEmployee360Target}
+        />
       )}
       {/* Summary Cards */}
       {tab!=="attendance" && tab!=="portal" && <BillingSummaryCards
@@ -1320,7 +1337,19 @@ export default function BillingAndPayrollPage() {
                     return (
                       <tr key={slip.id} className="hover:bg-muted/20">
                         <td className="py-3.5 px-5">
-                          <p className="font-medium text-foreground">{name}</p>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setEmployee360Target({
+                                id: slip.employee_id,
+                                full_name: name,
+                                employee_code: code,
+                              })
+                            }
+                            className="font-medium text-foreground hover:text-primary hover:underline text-left"
+                          >
+                            {name}
+                          </button>
                           <p className="text-xs text-muted-foreground">{code}</p>
                         </td>
                         <td className="py-3.5 px-3 font-medium">
@@ -1511,9 +1540,13 @@ export default function BillingAndPayrollPage() {
                   employees.map((emp) => (
                     <tr key={emp.id} className="hover:bg-muted/20">
                       <td className="py-3.5 px-5">
-                        <p className="font-medium text-foreground">
+                        <button
+                          type="button"
+                          onClick={() => setEmployee360Target(emp)}
+                          className="font-medium text-foreground hover:text-primary hover:underline text-left"
+                        >
                           {emp.full_name}
-                        </p>
+                        </button>
                         <p className="text-xs text-muted-foreground">
                           {emp.bank_account_masked
                             ? `Bank ${emp.bank_account_masked}`
@@ -1693,6 +1726,108 @@ export default function BillingAndPayrollPage() {
               </table>
             </div>
           </div>
+
+          {canPayroll && (
+            <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
+              <div className="px-5 py-4 border-b border-border flex items-center justify-between">
+                <h2 className="text-base font-semibold text-foreground">
+                  Salary Payments
+                </h2>
+                <span className="text-xs text-muted-foreground">
+                  {
+                    slips.filter(
+                      (s) => s.status === "paid" || s.status === "issued",
+                    ).length
+                  }{" "}
+                  issued/paid slip(s)
+                </span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead className="border-b border-border bg-muted/20 text-xs font-medium text-muted-foreground">
+                    <tr>
+                      <th className="py-3 px-5">Employee</th>
+                      <th className="py-3 px-3">Slip #</th>
+                      <th className="py-3 px-3">Pay Month</th>
+                      <th className="py-3 px-3">Method</th>
+                      <th className="py-3 px-3">Payment Date</th>
+                      <th className="py-3 px-3">Status</th>
+                      <th className="py-3 px-5 text-right">Net Pay</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border">
+                    {slips.filter(
+                      (s) => s.status === "paid" || s.status === "issued",
+                    ).length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={7}
+                          className="py-8 text-center text-sm text-muted-foreground"
+                        >
+                          No salary payments recorded yet.
+                        </td>
+                      </tr>
+                    ) : (
+                      slips
+                        .filter(
+                          (s) => s.status === "paid" || s.status === "issued",
+                        )
+                        .map((slip) => {
+                          const empName = String(
+                            slip.employee_snapshot?.full_name ?? "Employee",
+                          );
+                          const empCode = String(
+                            slip.employee_snapshot?.employee_code ?? "",
+                          );
+                          return (
+                            <tr key={slip.id} className="hover:bg-muted/20">
+                              <td className="py-3 px-5">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEmployee360Target({
+                                      id: slip.employee_id,
+                                      full_name: empName,
+                                      employee_code: empCode,
+                                    })
+                                  }
+                                  className="font-medium text-foreground hover:text-primary hover:underline text-left"
+                                >
+                                  {empName}
+                                </button>
+                                <p className="text-xs text-muted-foreground">
+                                  {empCode}
+                                </p>
+                              </td>
+                              <td className="py-3 px-3 font-medium">
+                                {slip.slip_number}
+                              </td>
+                              <td className="py-3 px-3 text-muted-foreground">
+                                {slip.pay_month}/{slip.pay_year}
+                              </td>
+                              <td className="py-3 px-3 capitalize">
+                                {slip.payment_method.replace("_", " ")}
+                              </td>
+                              <td className="py-3 px-3 text-muted-foreground">
+                                {slip.payment_date
+                                  ? formatShortDate(slip.payment_date)
+                                  : "—"}
+                              </td>
+                              <td className="py-3 px-3 capitalize text-xs">
+                                {slip.status}
+                              </td>
+                              <td className="py-3 px-5 text-right font-semibold">
+                                {formatMoney(slip.net_pay, currency)}
+                              </td>
+                            </tr>
+                          );
+                        })
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {paymentLinksList.length > 0 && (
             <div className="rounded-xl border border-border bg-card shadow-xs overflow-hidden">
@@ -1942,6 +2077,31 @@ export default function BillingAndPayrollPage() {
           employees={employees}
           currency={currency}
           onGenerated={() => void loadAll()}
+        />
+      )}
+
+      {employee360Target && (
+        <Employee360Drawer
+          employee={employee360Target}
+          currency={currency}
+          onClose={() => setEmployee360Target(null)}
+          onEditEmployee={(employeeId) => {
+            const found = employees.find((e) => e.id === employeeId);
+            if (found) {
+              setEditingEmployee(found);
+              setEmployeeModalOpen(true);
+            } else {
+              toast.info("Open Employees tab to edit this employee.");
+            }
+          }}
+          onGenerateSlip={(employeeId) => {
+            setEditingSlip({ employee_id: employeeId });
+            setSlipModalOpen(true);
+          }}
+          onViewSlip={(slip) => {
+            setEditingSlip(slip);
+            setSlipModalOpen(true);
+          }}
         />
       )}
     </div>

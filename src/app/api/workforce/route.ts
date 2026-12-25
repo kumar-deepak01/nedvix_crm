@@ -14,9 +14,10 @@ import {
   generateSalarySlipPdf,
   buildSalarySlipFilename,
 } from "@/lib/billing/pdf";
+import { maskBankAccountNumber } from "@/lib/billing/calculations";
 import type { PayrollSalarySlip } from "@/lib/billing/types";
 import { isAccountActiveForBackground } from "@/lib/platform/lifecycle";
-import { monthSummary, period } from "@/lib/workforce/month";
+import { maskSensitiveId, monthSummary, period } from "@/lib/workforce/month";
 
 export const runtime = "nodejs";
 const slug = z.string().regex(/^[a-z0-9][a-z0-9-]{2,47}$/);
@@ -43,11 +44,101 @@ const json = (data: unknown, status = 200) =>
   NextResponse.json(data, { status, headers });
 const deny = (error = "Access unavailable", status = 403) =>
   json({ error }, status);
-const profile = "id,employee_code,full_name,designation,joining_date";
+const profile =
+  "id,employee_code,full_name,designation,department,status,joining_date,updated_at";
 const pay =
-  "id,employee_code,full_name,designation,joining_date,basic_salary,salary_type,salary_rate";
+  "id,employee_code,full_name,designation,department,status,joining_date,basic_salary,salary_type,salary_rate,updated_at";
+const fullProfileCols =
+  "id,employee_code,full_name,designation,department,email,phone,whatsapp_country_code,whatsapp_number,whatsapp_consent,whatsapp_verified,joining_date,employment_type,status,salary_type,salary_rate,basic_salary,payment_method,upi_id,bank_details,pan,uan,updated_at";
 const fields =
-  "work_date,employee_id,mark,revision,hours,sessions,clock_in,clock_out";
+  "work_date,employee_id,mark,revision,hours,actual_hours,payable_hours,sessions,clock_in,clock_out";
+const sessionFields =
+  "id,work_date,employee_id,session_number,work_topic,clock_in,clock_out,scheduled_end_at,auto_checkout_at,duration_seconds,payable_seconds,checkout_method,source,status";
+const reportFields =
+  "id,work_date,employee_id,content,submitted_by_type,created_at,updated_at";
+function parseBoundedRange(fromRaw: unknown, toRaw: unknown) {
+  const from = day.parse(fromRaw);
+  const to = day.parse(toRaw);
+  if (from > to) throw new Error("Invalid range");
+  const diffDays =
+    (Date.parse(to + "T00:00:00Z") - Date.parse(from + "T00:00:00Z")) /
+    86_400_000;
+  if (diffDays > 93) throw new Error("Range exceeds 93 days");
+  return { from, to };
+}
+function mapPunchError(err: { code?: string; message?: string }): {
+  message: string;
+  status: number;
+} {
+  const msg = err.message ?? "";
+  if (msg.includes("Work topic required")) {
+    return {
+      message: "Please enter your Class Topic / Planned Work before checking in.",
+      status: 400,
+    };
+  }
+  if (msg.includes("Target session already closed or superseded")) {
+    return {
+      message: "This working slot has already been closed or superseded. Refreshing state.",
+      status: 409,
+    };
+  }
+  if (msg.includes("Work reports disabled")) {
+    return { message: "Daily work reports are disabled by your organisation.", status: 403 };
+  }
+  if (msg.includes("Work report cannot be empty")) {
+    return { message: "Please enter your daily work report before saving.", status: 400 };
+  }
+  if (msg.includes("Work report exceeds 4000 characters")) {
+    return { message: "Work report cannot exceed 4,000 characters.", status: 400 };
+  }
+  if (msg.includes("Future work report not allowed")) {
+    return { message: "Cannot submit a work report for a future date.", status: 400 };
+  }
+  if (msg.includes("Work report unavailable before joining date")) {
+    return { message: "Work report is unavailable before your joining date.", status: 409 };
+  }
+  if (msg.includes("Self check-in disabled")) {
+    return { message: "Self check-in is disabled by your organisation.", status: 403 };
+  }
+  if (msg.includes("Payroll period locked")) {
+    return {
+      message: "Attendance is locked because a salary slip has already been issued for this period.",
+      status: 409,
+    };
+  }
+  if (msg.includes("Already checked in")) {
+    return { message: "You are already checked in.", status: 409 };
+  }
+  if (msg.includes("Single session limit reached")) {
+    return { message: "Single check-in mode allows only one session per day.", status: 409 };
+  }
+  if (msg.includes("Already marked by HR")) {
+    return { message: "Today's attendance has already been recorded by HR.", status: 409 };
+  }
+  if (msg.includes("Open session from previous date")) {
+    return {
+      message: "You have an unclosed session from a previous date. Check out first or contact HR.",
+      status: 409,
+    };
+  }
+  if (msg.includes("No open check-in")) {
+    return { message: "No active check-in session found.", status: 409 };
+  }
+  if (msg.includes("Attendance unavailable before joining date")) {
+    return { message: "Attendance is unavailable before your joining date.", status: 409 };
+  }
+  if (msg.includes("Session invalid or portal inactive")) {
+    return { message: "Portal session is invalid or inactive. Please sign in again.", status: 401 };
+  }
+  if (err.code === "23P01") {
+    return { message: "Session times overlap an existing working session.", status: 409 };
+  }
+  if (err.code === "23505") {
+    return { message: "A session already exists for this check-in.", status: 409 };
+  }
+  return { message: "Punch unavailable. Refresh or contact HR.", status: 409 };
+}
 const edits = z
   .array(
     z.object({
@@ -83,7 +174,11 @@ export async function POST(req: NextRequest) {
         "register",
         "save",
         "calculate",
-      ].includes(op)
+        "session_admin",
+        "admin_profile",
+        "admin_slips",
+      ].includes(op) ||
+      (op === "history" && Boolean(b.employee))
     ) {
       const { ctx, permissions } = await requireBillingPermission(
         op === "calculate" ? "payroll.generate" : "attendance.manage",
@@ -127,6 +222,15 @@ export async function POST(req: NextRequest) {
             self_service: z.boolean(),
             weekly_off: z.number().int().min(0).max(6),
             revision: z.number().int(),
+            attendance_mode: z.enum(["single", "multiple"]).optional(),
+            work_reports_enabled: z.boolean().optional(),
+            full_day_min_hours: z.number().positive().max(24).nullable().optional(),
+            half_day_min_hours: z.number().positive().max(24).nullable().optional(),
+            slot_based_enabled: z.boolean().optional(),
+            slot_duration_minutes: z.number().int().min(15).max(720).optional(),
+            grace_period_minutes: z.number().int().min(0).max(60).optional(),
+            auto_checkout_enabled: z.boolean().optional(),
+            require_work_topic: z.boolean().optional(),
           })
           .parse(b);
         const { revision, ...values } = input;
@@ -154,6 +258,179 @@ export async function POST(req: NextRequest) {
           today: today(org.timezone),
           name: org.accountName,
         });
+      if (op === "history") {
+        const e = id.parse(b.employee);
+        const { from, to } = parseBoundedRange(b.from, b.to);
+        const canViewSalary = permissions.has("payroll.view");
+        const curDate = today(org.timezone);
+        const { year: curYear, m: curMonth } = period(curDate.slice(0, 7));
+        if (portal?.active) {
+          await db.rpc("workforce_reconcile_expired_sessions", { a, e });
+        }
+        const [empRes, days, sessions, reports, activeRes, monthlySlipsRes] =
+          await Promise.all([
+            db
+              .from("payroll_employees")
+              .select(canViewSalary ? pay : profile)
+              .eq("account_id", a)
+              .eq("id", e)
+              .single(),
+            db
+              .from("workforce_days")
+              .select(fields)
+              .eq("account_id", a)
+              .eq("employee_id", e)
+              .gte("work_date", from)
+              .lte("work_date", to)
+              .order("work_date", { ascending: false }),
+            db
+              .from("workforce_sessions")
+              .select(sessionFields)
+              .eq("account_id", a)
+              .eq("employee_id", e)
+              .gte("work_date", from)
+              .lte("work_date", to)
+              .neq("status", "cancelled")
+              .order("clock_in", { ascending: true }),
+            db
+              .from("workforce_work_reports")
+              .select(reportFields)
+              .eq("account_id", a)
+              .eq("employee_id", e)
+              .gte("work_date", from)
+              .lte("work_date", to)
+              .order("work_date", { ascending: false }),
+            db
+              .from("workforce_sessions")
+              .select(sessionFields)
+              .eq("account_id", a)
+              .eq("employee_id", e)
+              .eq("status", "active")
+              .is("clock_out", null)
+              .maybeSingle(),
+            canViewSalary
+              ? db
+                  .from("payroll_salary_slips")
+                  .select(
+                    "id,slip_number,pay_month,pay_year,issue_date,gross_earnings,total_deductions,net_pay,status,payment_date",
+                  )
+                  .eq("account_id", a)
+                  .eq("employee_id", e)
+                  .eq("pay_year", curYear)
+                  .eq("pay_month", curMonth)
+                  .in("status", ["issued", "paid"])
+              : Promise.resolve({ data: [], error: null }),
+          ]);
+        if (
+          empRes.error ||
+          !empRes.data ||
+          days.error ||
+          sessions.error ||
+          reports.error ||
+          activeRes.error ||
+          monthlySlipsRes.error
+        )
+          return deny();
+        return json({
+          employee: empRes.data,
+          can_view_salary: canViewSalary,
+          can_manage_employees: permissions.has("payroll.manage"),
+          can_generate_slip: permissions.has("payroll.generate"),
+          timezone: org.timezone,
+          today: curDate,
+          weekly_off: portal?.weekly_off ?? 0,
+          proration_policy:
+            org.settings.monthly_proration_policy ?? "calendar_days",
+          portal: portal
+            ? {
+                active: Boolean(portal.active),
+                attendance_mode: portal.attendance_mode ?? "single",
+                work_reports_enabled: portal.work_reports_enabled ?? true,
+                slot_based_enabled: Boolean(portal.slot_based_enabled),
+                slot_duration_minutes: portal.slot_duration_minutes ?? 90,
+                grace_period_minutes: portal.grace_period_minutes ?? 5,
+                auto_checkout_enabled: Boolean(portal.auto_checkout_enabled),
+                require_work_topic: Boolean(portal.require_work_topic),
+              }
+            : null,
+          days: days.data ?? [],
+          sessions: sessions.data ?? [],
+          work_reports: reports.data ?? [],
+          active_session: activeRes.data ?? null,
+          ...(canViewSalary
+            ? { monthly_slips: monthlySlipsRes.data ?? [] }
+            : {}),
+        });
+      }
+      if (op === "admin_profile") {
+        if (!permissions.has("payroll.view")) return deny();
+        const e = id.parse(b.employee);
+        const reveal = b.reveal === true;
+        const { data: prof, error: profErr } = await db
+          .from("payroll_employees")
+          .select(fullProfileCols)
+          .eq("account_id", a)
+          .eq("id", e)
+          .maybeSingle();
+        if (profErr) throw profErr;
+        if (!prof) return deny();
+        const rawBank = (prof.bank_details ?? {}) as Record<string, unknown>;
+        const rawAcct =
+          typeof rawBank.account_number === "string"
+            ? rawBank.account_number
+            : null;
+        return json({
+          profile: {
+            ...prof,
+            bank_details: {
+              ...rawBank,
+              account_number: reveal
+                ? rawAcct
+                : rawAcct
+                  ? maskBankAccountNumber(rawAcct)
+                  : null,
+            },
+            pan: reveal ? prof.pan : maskSensitiveId(prof.pan as string | null),
+            uan: reveal ? prof.uan : maskSensitiveId(prof.uan as string | null),
+            masked: !reveal,
+          },
+        });
+      }
+      if (op === "admin_slips") {
+        if (!permissions.has("payroll.view")) return deny();
+        const e = id.parse(b.employee);
+        const limit = z
+          .number()
+          .int()
+          .min(1)
+          .max(50)
+          .optional()
+          .default(12)
+          .parse(b.limit);
+        const offset = z
+          .number()
+          .int()
+          .min(0)
+          .max(500)
+          .optional()
+          .default(0)
+          .parse(b.offset);
+        const { data: rows, error: slipErr } = await db
+          .from("payroll_salary_slips")
+          .select("*, items:payroll_salary_slip_items(*)")
+          .eq("account_id", a)
+          .eq("employee_id", e)
+          .order("pay_year", { ascending: false })
+          .order("pay_month", { ascending: false })
+          .order("created_at", { ascending: false })
+          .range(offset, offset + limit);
+        if (slipErr) throw slipErr;
+        const list = rows ?? [];
+        return json({
+          slips: list.slice(0, limit),
+          has_more: list.length > limit,
+        });
+      }
       if (!portal?.active)
         return deny("The owner must launch the portal first.");
       if (op === "save") {
@@ -172,7 +449,8 @@ export async function POST(req: NextRequest) {
       }
       if (op === "register") {
         const d = day.parse(b.date);
-        const [staff, days, access] = await Promise.all([
+        await db.rpc("workforce_reconcile_expired_sessions", { a, e: null });
+        const [staff, days, sessions, reports, access] = await Promise.all([
           db
             .from("payroll_employees")
             .select(profile)
@@ -185,6 +463,18 @@ export async function POST(req: NextRequest) {
             .select(fields)
             .eq("account_id", a)
             .eq("work_date", d),
+          db
+            .from("workforce_sessions")
+            .select(sessionFields)
+            .eq("account_id", a)
+            .eq("work_date", d)
+            .neq("status", "cancelled")
+            .order("clock_in", { ascending: true }),
+          db
+            .from("workforce_work_reports")
+            .select(reportFields)
+            .eq("account_id", a)
+            .eq("work_date", d),
           owner
             ? db
                 .from("workforce_access")
@@ -192,7 +482,8 @@ export async function POST(req: NextRequest) {
                 .eq("account_id", a)
             : Promise.resolve({ data: [], error: null }),
         ]);
-        if (staff.error || days.error || access.error) throw Error();
+        if (staff.error || days.error || sessions.error || reports.error || access.error)
+          throw Error();
         if (staff.data.length > 200)
           return deny(
             "Register currently supports up to 200 active employees.",
@@ -201,8 +492,41 @@ export async function POST(req: NextRequest) {
         return json({
           staff: staff.data,
           days: days.data,
+          sessions: sessions.data ?? [],
+          reports: reports.data ?? [],
           access: access.data,
         });
+      }
+      if (op === "session_admin") {
+        const e = id.parse(b.employee);
+        const action = z.enum(["add", "close", "cancel"]).parse(b.action);
+        const { data, error } = await db.rpc("workforce_admin_session", {
+          a,
+          u: ctx.userId,
+          e,
+          op: action,
+          d: day.parse(b.date),
+          p_session_id: b.session_id ? id.parse(b.session_id) : null,
+          p_clock_in: typeof b.clock_in === "string" ? b.clock_in : null,
+          p_clock_out: typeof b.clock_out === "string" ? b.clock_out : null,
+          p_reason: z.string().trim().min(1).max(240).parse(b.reason),
+          p_work_topic:
+            typeof b.work_topic === "string"
+              ? z.string().trim().max(240).parse(b.work_topic)
+              : null,
+        });
+        if (error) {
+          console.error("[workforce:session_admin]", {
+            accountId: a,
+            employeeId: e,
+            action,
+            code: error.code ?? null,
+            message: error.message,
+          });
+          const mapped = mapPunchError(error);
+          return deny(mapped.message, mapped.status);
+        }
+        return json({ ok: true, ...(data as Record<string, unknown>) });
       }
       const e = id.parse(b.employee);
       const emp = await db
@@ -216,14 +540,26 @@ export async function POST(req: NextRequest) {
       if (op === "calculate") {
         if (!permissions.has("payroll.view")) return deny();
         const m = month.parse(b.month);
-        const rows = await db
-          .from("workforce_days")
-          .select(fields)
-          .eq("account_id", a)
-          .eq("employee_id", e)
-          .gte("work_date", m + "-01")
-          .lte("work_date", m + "-" + period(m).length);
-        if (rows.error) throw rows.error;
+        await db.rpc("workforce_reconcile_expired_sessions", { a, e });
+        const [rows, monthSessions] = await Promise.all([
+          db
+            .from("workforce_days")
+            .select(fields)
+            .eq("account_id", a)
+            .eq("employee_id", e)
+            .gte("work_date", m + "-01")
+            .lte("work_date", m + "-" + period(m).length),
+          db
+            .from("workforce_sessions")
+            .select(sessionFields)
+            .eq("account_id", a)
+            .eq("employee_id", e)
+            .gte("work_date", m + "-01")
+            .lte("work_date", m + "-" + period(m).length)
+            .neq("status", "cancelled")
+            .order("clock_in", { ascending: true }),
+        ]);
+        if (rows.error || monthSessions.error) throw rows.error ?? monthSessions.error;
         return json(
           monthSummary(
             m,
@@ -231,6 +567,7 @@ export async function POST(req: NextRequest) {
             emp.data,
             rows.data,
             org.settings.monthly_proration_policy ?? "calendar_days",
+            monthSessions.data ?? [],
           ),
         );
       }
@@ -390,15 +727,45 @@ export async function POST(req: NextRequest) {
       .single();
     if (!emp) return deny();
     if (op === "in" || op === "out") {
-      const { error } = await db.rpc("workforce_punch", {
+      const idemKey =
+        typeof b.idempotency_key === "string" && b.idempotency_key.trim()
+          ? z.string().trim().min(8).max(120).parse(b.idempotency_key)
+          : null;
+      const workTopic =
+        op === "in" && typeof b.work_topic === "string"
+          ? z.string().trim().max(240).parse(b.work_topic)
+          : null;
+      if (op === "in" && p.slot_based_enabled && p.require_work_topic && !workTopic) {
+        return deny(
+          "Please enter your Class Topic / Planned Work before checking in.",
+          400,
+        );
+      }
+      const targetSessionId =
+        op === "out" && typeof b.session_id === "string" && b.session_id.trim()
+          ? id.parse(b.session_id)
+          : null;
+      const { data, error } = await db.rpc("workforce_punch_v2", {
         a,
         e,
         h: hash,
         checkout: op === "out",
+        idem_key: idemKey,
+        p_work_topic: workTopic,
+        target_session_id: targetSessionId,
       });
-      return error
-        ? deny("Punch unavailable. Refresh or contact HR.", 409)
-        : json({ ok: true });
+      if (error) {
+        console.error("[workforce:punch]", {
+          accountId: a,
+          employeeId: e,
+          op,
+          code: error.code ?? null,
+          message: error.message,
+        });
+        const mapped = mapPunchError(error);
+        return deny(mapped.message, mapped.status);
+      }
+      return json({ ok: true, ...((data as Record<string, unknown>) ?? {}) });
     }
     const org = await resolveOrgBranding(db, a);
     const slips = () => db.from("payroll_salary_slips");
@@ -427,10 +794,112 @@ export async function POST(req: NextRequest) {
         },
       });
     }
+    if (op === "report") {
+      const content = z.string().trim().min(1).max(4000).parse(b.content);
+      const reportDate = b.date ? day.parse(b.date) : null;
+      const { data, error } = await db.rpc("workforce_save_work_report", {
+        a,
+        e,
+        h: hash,
+        p_date: reportDate,
+        p_content: content,
+      });
+      if (error) {
+        const mapped = mapPunchError(error);
+        return deny(mapped.message, mapped.status);
+      }
+      return json({ ok: true, ...((data as Record<string, unknown>) ?? {}) });
+    }
+    if (op === "history") {
+      const { from, to } = parseBoundedRange(b.from, b.to);
+      await db.rpc("workforce_reconcile_expired_sessions", { a, e });
+      const [days, sessions, reports] = await Promise.all([
+        db
+          .from("workforce_days")
+          .select(fields)
+          .eq("account_id", a)
+          .eq("employee_id", e)
+          .gte("work_date", from)
+          .lte("work_date", to)
+          .order("work_date", { ascending: false }),
+        db
+          .from("workforce_sessions")
+          .select(sessionFields)
+          .eq("account_id", a)
+          .eq("employee_id", e)
+          .gte("work_date", from)
+          .lte("work_date", to)
+          .neq("status", "cancelled")
+          .order("clock_in", { ascending: true }),
+        db
+          .from("workforce_work_reports")
+          .select(reportFields)
+          .eq("account_id", a)
+          .eq("employee_id", e)
+          .gte("work_date", from)
+          .lte("work_date", to)
+          .order("work_date", { ascending: false }),
+      ]);
+      if (days.error || sessions.error || reports.error) throw Error();
+      return json({
+        days: days.data ?? [],
+        sessions: sessions.data ?? [],
+        work_reports: reports.data ?? [],
+      });
+    }
+    if (op === "profile") {
+      const reveal = b.reveal === true;
+      const { data: fullEmp, error: profErr } = await db
+        .from("payroll_employees")
+        .select(fullProfileCols)
+        .eq("account_id", a)
+        .eq("id", e)
+        .eq("status", "active")
+        .single();
+      if (profErr || !fullEmp) return deny();
+      const bank = (fullEmp.bank_details ?? {}) as Record<string, string | undefined>;
+      return json({
+        profile: {
+          ...fullEmp,
+          bank_details: {
+            bank_name: bank.bank_name ?? "",
+            account_holder: bank.account_holder ?? "",
+            ifsc_code: bank.ifsc_code ?? "",
+            branch: bank.branch ?? "",
+            account_number: reveal
+              ? bank.account_number ?? ""
+              : maskBankAccountNumber(bank.account_number) ?? "",
+          },
+          pan: reveal ? fullEmp.pan : maskSensitiveId(fullEmp.pan),
+          uan: reveal ? fullEmp.uan : maskSensitiveId(fullEmp.uan),
+          masked: !reveal,
+        },
+      });
+    }
+    if (op === "slips") {
+      const limit = z.number().int().min(1).max(50).optional().default(12).parse(b.limit);
+      const offset = z.number().int().min(0).max(500).optional().default(0).parse(b.offset);
+      const { data: rows, error: slipErr } = await slips()
+        .select("id,pay_month,pay_year,issue_date,net_pay,status,slip_number,payment_date")
+        .eq("account_id", a)
+        .eq("employee_id", e)
+        .in("status", ["paid", "issued"])
+        .order("pay_year", { ascending: false })
+        .order("pay_month", { ascending: false })
+        .range(offset, offset + limit);
+      if (slipErr) throw slipErr;
+      const list = rows ?? [];
+      return json({
+        slips: list.slice(0, limit),
+        has_more: list.length > limit,
+      });
+    }
     if (op !== "me") return deny();
     const date = today(org.timezone),
       m = month.parse(b.month || date.slice(0, 7));
-    const [days, history] = await Promise.all([
+    const { year: mYear, m: mMonth } = period(m);
+    await db.rpc("workforce_reconcile_expired_sessions", { a, e });
+    const [days, monthSessions, openSession, monthReports, history] = await Promise.all([
       db
         .from("workforce_days")
         .select(fields)
@@ -438,16 +907,40 @@ export async function POST(req: NextRequest) {
         .eq("employee_id", e)
         .gte("work_date", m + "-01")
         .lte("work_date", m + "-" + period(m).length),
-      slips()
-        .select("id,pay_month,pay_year,net_pay,status,slip_number")
+      db
+        .from("workforce_sessions")
+        .select(sessionFields)
         .eq("account_id", a)
         .eq("employee_id", e)
-        .in("status", ["paid", "issued"])
-        .order("pay_year", { ascending: false })
-        .order("pay_month", { ascending: false })
-        .limit(60),
+        .gte("work_date", m + "-01")
+        .lte("work_date", m + "-" + period(m).length)
+        .neq("status", "cancelled")
+        .order("clock_in", { ascending: true }),
+      db
+        .from("workforce_sessions")
+        .select(sessionFields)
+        .eq("account_id", a)
+        .eq("employee_id", e)
+        .eq("status", "active")
+        .is("clock_out", null)
+        .maybeSingle(),
+      db
+        .from("workforce_work_reports")
+        .select(reportFields)
+        .eq("account_id", a)
+        .eq("employee_id", e)
+        .gte("work_date", m + "-01")
+        .lte("work_date", m + "-" + period(m).length),
+      slips()
+        .select("id,pay_month,pay_year,issue_date,net_pay,status,slip_number,payment_date")
+        .eq("account_id", a)
+        .eq("employee_id", e)
+        .eq("pay_year", mYear)
+        .eq("pay_month", mMonth)
+        .in("status", ["paid", "issued"]),
     ]);
-    if (days.error || history.error) throw Error();
+    if (days.error || monthSessions.error || openSession.error || monthReports.error || history.error)
+      throw Error();
     return json({
       name: org.accountName,
       logo: org.snapshot.logo_url,
@@ -455,14 +948,27 @@ export async function POST(req: NextRequest) {
       timezone: org.timezone,
       date,
       days: days.data,
+      sessions: monthSessions.data ?? [],
+      active_session: openSession.data ?? null,
+      work_reports: monthReports.data ?? [],
       history: history.data,
       self: p.self_service,
+      work_reports_enabled: p.work_reports_enabled ?? true,
+      weekly_off: p.weekly_off,
+      proration_policy: org.settings.monthly_proration_policy ?? "calendar_days",
+      attendance_mode: p.attendance_mode ?? "single",
+      slot_based_enabled: Boolean(p.slot_based_enabled),
+      slot_duration_minutes: p.slot_duration_minutes ?? 90,
+      grace_period_minutes: p.grace_period_minutes ?? 5,
+      auto_checkout_enabled: p.auto_checkout_enabled ?? true,
+      require_work_topic: Boolean(p.require_work_topic),
       summary: monthSummary(
         m,
         p.weekly_off,
         emp,
         days.data,
         org.settings.monthly_proration_policy ?? "calendar_days",
+        monthSessions.data ?? [],
       ),
     });
   } catch (err) {
