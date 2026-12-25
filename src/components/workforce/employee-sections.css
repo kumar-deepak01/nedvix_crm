@@ -1,3 +1,4 @@
+.wf.emp-shell.emp-shell-sections,
 .emp-shell-sections {
   --emp-page: #f6f7f9;
   --emp-surface: #fff;
@@ -9,8 +10,8 @@
   width: 100%;
   max-width: none;
   min-height: 100dvh;
-  margin: 0 auto;
-  padding: 14px clamp(16px, 2.5vw, 32px)
+  margin: 0;
+  padding: 16px clamp(16px, 2vw, 32px)
     calc(84px + env(safe-area-inset-bottom, 0px));
   background: var(--emp-page);
   color: var(--emp-text);
@@ -56,6 +57,12 @@
   border-color: var(--emp-border);
   background: var(--emp-surface);
   color: var(--emp-text);
+}
+.wf.emp-shell.emp-shell-sections .wmain,
+.emp-shell-sections .wmain {
+  border-color: var(--emp-button);
+  background: var(--emp-button);
+  color: #fff;
 }
 .emp-shell-sections .emp-tabs-desktop button[aria-current='page'] {
   border-color: var(--emp-button);

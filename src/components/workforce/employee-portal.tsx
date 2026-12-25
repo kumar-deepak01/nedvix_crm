@@ -31,6 +31,8 @@ import {
   short,
   workforce,
 } from "@/components/workforce/workforce";
+import "@/components/workforce/employee-today.css";
+import "@/components/workforce/employee-sections.css";
 
 function formatDurationSeconds(sec: number): string {
   const s = Math.max(0, Math.floor(sec));

@@ -185,7 +185,8 @@
 /* Employee Portal — Mobile-first 4-section responsive UI */
 .emp-shell {
   min-height: 100dvh;
-  max-width: 960px;
+  width: 100%;
+  max-width: none;
   margin: 0 auto;
   padding: 12px 14px calc(86px + env(safe-area-inset-bottom, 0px));
   overflow-x: hidden;
